@@ -326,6 +326,7 @@ final class SplitFlapPanel {
     func flip(
         to target: SplitFlapCharacter,
         beginTime: CFTimeInterval,
+        direct: Bool,
         batchedTransaction: Bool,
         shouldContinue: @escaping () -> Bool,
         completion: (() -> Void)?
@@ -334,7 +335,8 @@ final class SplitFlapPanel {
         guard steps > 0 else { completion?(); return }
         guard !isFlipping else { completion?(); return }
 
-        if steps == 1 {
+        // Clock rollovers must finish in one flip, even across the drum seam.
+        if direct || steps == 1 {
             flipSingleStep(
                 to: target,
                 beginTime: beginTime,

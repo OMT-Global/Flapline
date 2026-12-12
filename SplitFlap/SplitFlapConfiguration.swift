@@ -63,37 +63,38 @@ enum SplitFlapRandomAlphabet: String, CaseIterable {
         }
     }
 
+    // Lazy immutable lists avoid rebuilding and deduplicating per panel.
+    private static let latinExtendedList = makeCharacters(
+        " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,-/:"
+        + "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÑÒÓÔÕÖØÙÚÛÜÝ"
+        + "àáâãäåæçèéêëìíîïñòóôõöøùúûüýÿ"
+    )
+    private static let cyrillicList = makeCharacters(
+        " АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+        + "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+    )
+    private static let greekList = makeCharacters(
+        " ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"
+        + "αβγδεζηθικλμνξοπρστυφχψω"
+        + "άέήίόύώϊϋΐΰ"
+    )
+    private static let arabicList = makeCharacters(" ابتثجحخدذرزسشصضطظعغفقكلمنهويءآأؤإئىة")
+    private static let mixedWorldList = unique(
+        SplitFlapCharacter.drumCharacters
+        + latinExtendedList
+        + cyrillicList
+        + greekList
+        + arabicList
+    )
+
     var characters: [SplitFlapCharacter] {
         switch self {
-        case .classic:
-            return SplitFlapCharacter.drumCharacters
-        case .latinExtended:
-            return Self.makeCharacters(
-                " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,-/:"
-                + "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÑÒÓÔÕÖØÙÚÛÜÝ"
-                + "àáâãäåæçèéêëìíîïñòóôõöøùúûüýÿ"
-            )
-        case .cyrillic:
-            return Self.makeCharacters(
-                " АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
-                + "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
-            )
-        case .greek:
-            return Self.makeCharacters(
-                " ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"
-                + "αβγδεζηθικλμνξοπρστυφχψω"
-                + "άέήίόύώϊϋΐΰ"
-            )
-        case .arabic:
-            return Self.makeCharacters(" ابتثجحخدذرزسشصضطظعغفقكلمنهويءآأؤإئىة")
-        case .mixedWorld:
-            return Self.unique(
-                SplitFlapCharacter.drumCharacters
-                + SplitFlapRandomAlphabet.latinExtended.characters
-                + SplitFlapRandomAlphabet.cyrillic.characters
-                + SplitFlapRandomAlphabet.greek.characters
-                + SplitFlapRandomAlphabet.arabic.characters
-            )
+        case .classic: return SplitFlapCharacter.drumCharacters
+        case .latinExtended: return Self.latinExtendedList
+        case .cyrillic: return Self.cyrillicList
+        case .greek: return Self.greekList
+        case .arabic: return Self.arabicList
+        case .mixedWorld: return Self.mixedWorldList
         }
     }
 
@@ -160,9 +161,13 @@ enum SplitFlapTheme: String, CaseIterable {
 
 struct SplitFlapConfiguration {
     var displayMode: SplitFlapDisplayMode = .messages
-    var messageSource: SplitFlapMessageSource = .manual
+    var messageSource: SplitFlapMessageSource = .manual {
+        didSet { if oldValue != messageSource { fetchedMessageText = "" } }
+    }
     var messageText: String = "Flapline\nUnicode OK\nHello World"
-    var customMessageURL: String = ""
+    var customMessageURL: String = "" {
+        didSet { if oldValue != customMessageURL { fetchedMessageText = "" } }
+    }
     var contentRefreshSeconds: TimeInterval = 900
     var fetchedMessageText: String = ""
     var messageOrder: SplitFlapMessageOrder = .sequential
@@ -333,49 +338,99 @@ enum SplitFlapConfigurationStore {
 }
 
 final class SplitFlapMessageFeedLoader {
-    private var task: URLSessionDataTask?
+    static let byteLimit = 256 * 1024
+
+    enum FeedError: Error, Equatable {
+        case invalidURL, unavailable, oversized, malformed
+        case server(Int)
+
+        var advice: String {
+            switch self {
+            case .invalidURL: return "Enter an HTTP or HTTPS feed URL."
+            case .unavailable: return "Feed unavailable. Check the URL and connection."
+            case .oversized: return "Reduce the feed to 256 KB or less."
+            case .malformed: return "Provide a JSON feed with nonempty messages."
+            case .server(let code): return "Feed returned HTTP \(code). Check the feed URL."
+            }
+        }
+    }
+
+    private var task: Task<Void, Never>?
+    private let session: URLSession
+    private let readCache: (URL) -> String
+    private let writeCache: ([String], URL) -> Void
+
+    init(
+        session: URLSession = URLSession(configuration: .ephemeral),
+        readCache: @escaping (URL) -> String = SplitFlapConfigurationStore.cachedFeedMessages,
+        writeCache: @escaping ([String], URL) -> Void = SplitFlapConfigurationStore.saveCachedFeedMessages
+    ) {
+        self.session = session
+        self.readCache = readCache
+        self.writeCache = writeCache
+    }
+
+    deinit { task?.cancel() }
 
     func cancel() {
         task?.cancel()
         task = nil
     }
 
+    // The view starts and stops refreshes on the main thread. Publish cache writes
+    // and UI callbacks together there so a cancelled request cannot race a new one.
+    @discardableResult
     func load(
         configuration: SplitFlapConfiguration,
+        status: @escaping (String) -> Void,
         completion: @escaping ([String]) -> Void
-    ) {
+    ) -> Task<Void, Never>? {
         cancel()
-
-        guard let url = feedURL(for: configuration) else {
-            completion([])
-            return
+        guard let url = Self.feedURL(for: configuration) else {
+            status(FeedError.invalidURL.advice)
+            return nil
         }
-
-        let cached = SplitFlapConfigurationStore.cachedFeedMessages(for: url)
-        if !cached.isEmpty {
-            completion(Self.lines(in: cached))
-        }
-
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 10
-
-        task = URLSession.shared.dataTask(with: request) { data, _, error in
-            guard error == nil,
-                  let data,
-                  let messages = Self.messages(from: data),
-                  !messages.isEmpty
-            else { return }
-
-            SplitFlapConfigurationStore.saveCachedFeedMessages(messages, for: url)
-            DispatchQueue.main.async {
+        let cached = readCache(url)
+        let hasCache = !cached.isEmpty && cached.utf8.count <= Self.byteLimit
+        if hasCache { completion(Self.lines(in: cached)) }
+        status("Refreshing feed…")
+        task = Task { @MainActor [session, writeCache] in
+            do {
+                let messages = try await Self.fetch(url, session: session)
+                try Task.checkCancellation()
+                writeCache(messages, url)
+                status("Feed refreshed.")
                 completion(messages)
+            } catch {
+                guard !Task.isCancelled else { return }
+                let problem = (error as? FeedError) ?? .unavailable
+                let fallback = hasCache || !configuration.fetchedMessageText.isEmpty ? "cached" : "manual"
+                status("\(problem.advice) Using \(fallback) messages.")
             }
         }
-        task?.resume()
+        return task
     }
 
-    private func feedURL(for configuration: SplitFlapConfiguration) -> URL? {
+    static func fetch(_ url: URL, session: URLSession) async throws -> [String] {
+        try Task.checkCancellation()
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse else { throw FeedError.unavailable }
+        guard (200..<300).contains(http.statusCode) else { throw FeedError.server(http.statusCode) }
+        guard response.expectedContentLength <= byteLimit else { throw FeedError.oversized }
+
+        // A compressed or chunked response may not have a useful Content-Length.
+        var body = Data()
+        for try await byte in bytes {
+            guard body.count < byteLimit else { throw FeedError.oversized }
+            body.append(byte)
+        }
+        guard let messages = messages(from: body), !messages.isEmpty else { throw FeedError.malformed }
+        return messages
+    }
+
+    static func feedURL(for configuration: SplitFlapConfiguration) -> URL? {
         switch configuration.messageSource {
         case .manual:
             return nil
@@ -384,6 +439,7 @@ final class SplitFlapMessageFeedLoader {
         case .customURL:
             let trimmed = configuration.customMessageURL.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let url = URL(string: trimmed),
+                  let host = url.host, !host.isEmpty,
                   let scheme = url.scheme?.lowercased(),
                   scheme == "http" || scheme == "https"
             else { return nil }
@@ -472,8 +528,11 @@ final class SplitFlapContentProvider {
     private var messageIndex = 0
     private var messagePageIndex = 0
 
-    init(configuration: SplitFlapConfiguration) {
+    private let now: () -> Date
+
+    init(configuration: SplitFlapConfiguration, now: @escaping () -> Date = Date.init) {
         self.configuration = configuration
+        self.now = now
     }
 
     func update(configuration: SplitFlapConfiguration) {
@@ -513,9 +572,9 @@ final class SplitFlapContentProvider {
         case .messages:
             return textTargets(messagePage(advance: advanceMessages, rows: rows, cols: cols), rows: rows, cols: cols)
         case .clock:
-            return textTargets([Self.clockFormatter.string(from: Date())], rows: rows, cols: cols)
+            return textTargets([Self.clockFormatter.string(from: now())], rows: rows, cols: cols)
         case .date:
-            return textTargets([Self.dateFormatter.string(from: Date())], rows: rows, cols: cols)
+            return textTargets([Self.dateFormatter.string(from: now())], rows: rows, cols: cols)
         }
     }
 
@@ -563,8 +622,9 @@ final class SplitFlapContentProvider {
     }
 
     private func randomTargets(rows: Int, cols: Int) -> [[SplitFlapCharacter]] {
-        (0..<rows).map { _ in
-            (0..<cols).map { _ in SplitFlapCharacter.random(in: configuration.randomAlphabet) }
+        let alphabet = configuration.randomAlphabet.characters
+        return (0..<rows).map { _ in
+            (0..<cols).map { _ in alphabet.randomElement() ?? .space }
         }
     }
 

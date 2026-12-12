@@ -11,6 +11,7 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
     private let messageSourcePopup = NSPopUpButton()
     private let messageTextView = NSTextView()
     private let customURLField = NSTextField()
+    private let feedStatus = NSTextField(labelWithString: "")
     private let refreshSlider = NSSlider(value: 15, minValue: 1, maxValue: 1440, target: nil, action: nil)
     private let refreshValueLabel = NSTextField(labelWithString: "")
     private let orderPopup = NSPopUpButton()
@@ -40,6 +41,11 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
         loadConfiguration()
     }
 
+    func showFeedStatus(_ message: String) {
+        feedStatus.stringValue = message
+        feedStatus.isHidden = message.isEmpty
+    }
+
     private func buildWindow() {
         window.title = "Flapline Options"
         window.isReleasedWhenClosed = false
@@ -52,7 +58,7 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 14
+        stack.spacing = 11
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
 
@@ -94,6 +100,9 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
         stack.addArrangedSubview(row(label: "Message source", control: messageSourcePopup))
         stack.addArrangedSubview(labeledBlock(label: "Messages", control: scrollView))
         stack.addArrangedSubview(row(label: "Custom URL", control: customURLField))
+        feedStatus.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        feedStatus.isHidden = true
+        stack.addArrangedSubview(feedStatus)
         stack.addArrangedSubview(sliderRow(label: "Refresh", slider: refreshSlider, valueLabel: refreshValueLabel))
         stack.addArrangedSubview(row(label: "Message order", control: orderPopup))
         stack.addArrangedSubview(sliderRow(label: "Message hold", slider: holdSlider, valueLabel: holdValueLabel))
@@ -201,6 +210,12 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
         configuration.targetRows = rowsSlider.integerValue
         configuration.theme = SplitFlapTheme.allCases[safe: themePopup.indexOfSelectedItem] ?? .classic
 
+        if configuration.displayMode == .messages, configuration.messageSource == .customURL,
+           SplitFlapMessageFeedLoader.feedURL(for: configuration) == nil {
+            showFeedStatus(SplitFlapMessageFeedLoader.FeedError.invalidURL.advice)
+            window.makeFirstResponder(customURLField)
+            return
+        }
         onSave(configuration)
         closeSheet()
     }
