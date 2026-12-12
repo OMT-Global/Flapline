@@ -10,9 +10,6 @@ namespace Flapline.Windows;
 internal sealed class SplitFlapBoard : FrameworkElement
 {
     private const double Gap = 2;
-    private static readonly TimeSpan FlipDuration = TimeSpan.FromMilliseconds(160);
-    private static readonly TimeSpan IdleCadence = TimeSpan.FromMilliseconds(500);
-    private static readonly TimeSpan FrameCadence = TimeSpan.FromMilliseconds(33);
 
     private readonly FlaplineSettings settings;
     private readonly Random random = new();
@@ -23,10 +20,9 @@ internal sealed class SplitFlapBoard : FrameworkElement
     private readonly VisualCollection visuals;
     private CellState[,] cells = new CellState[0, 0];
     private DrawingVisual[,] cellVisuals = new DrawingVisual[0, 0];
-    private DateTimeOffset nextContentUpdate;
-    private DateTimeOffset nextIdleUpdate;
+    private readonly BoardSchedule schedule;
+    private readonly MessagePager pager = new();
     private bool started;
-    private int messageIndex;
     private int rows;
     private int columns;
     private double panelWidth;
@@ -39,6 +35,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
     {
         this.settings = settings;
         this.settings.Normalize();
+        schedule = new BoardSchedule(settings);
         palette = Palette.For(settings.Theme);
         visuals = new VisualCollection(this);
         SnapsToDevicePixels = true;
@@ -51,7 +48,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
 
         animationTimer = new DispatcherTimer(DispatcherPriority.Render)
         {
-            Interval = FrameCadence,
+            Interval = BoardSchedule.FrameCadence,
             IsEnabled = false
         };
         animationTimer.Tick += HandleAnimationFrame;
@@ -67,11 +64,6 @@ internal sealed class SplitFlapBoard : FrameworkElement
 
         started = true;
         RebuildGrid();
-        var now = DateTimeOffset.Now;
-        SetImmediate(CurrentTargets(advanceMessage: false));
-        nextContentUpdate = NextContentDeadline(now);
-        nextIdleUpdate = now + IdleCadence;
-        ScheduleNextWake(now);
     }
 
     internal void Stop()
@@ -87,6 +79,8 @@ internal sealed class SplitFlapBoard : FrameworkElement
 
     private void RebuildGrid()
     {
+        scheduler.Stop();
+        animationTimer.Stop();
         if (ActualWidth <= 0 || ActualHeight <= 0)
         {
             return;
@@ -125,13 +119,16 @@ internal sealed class SplitFlapBoard : FrameworkElement
         }
         textCache.Clear();
 
+        var now = DateTimeOffset.Now;
         if (started)
         {
-            SetImmediate(CurrentTargets(advanceMessage: false));
+            SetImmediate(CurrentTargets(now, advanceMessage: false), now);
+            schedule.Display(now, animating: false);
+            ScheduleNextWake(now);
         }
         else
         {
-            RenderAllCells(DateTimeOffset.Now);
+            RenderAllCells(now);
         }
     }
 
@@ -144,16 +141,23 @@ internal sealed class SplitFlapBoard : FrameworkElement
         }
 
         var now = DateTimeOffset.Now;
-        if (now >= nextContentUpdate)
+        if (now >= schedule.NextContent)
         {
-            StartWave(CurrentTargets(advanceMessage: true), now);
-            nextContentUpdate = NextContentDeadline(now);
+            var targets = CurrentTargets(now, advanceMessage: true);
+            if (schedule.CanAnimate(now))
+            {
+                StartWave(targets, now);
+            }
+            else
+            {
+                animationTimer.Stop();
+                SetImmediate(targets, now);
+            }
+            schedule.Display(now, animationTimer.IsEnabled);
         }
-
-        if (ShouldIdleShuffle && now >= nextIdleUpdate)
+        else if (schedule.TakeIdleTick(now))
         {
             StartIdleDrift(now);
-            nextIdleUpdate = now + IdleCadence;
         }
 
         ScheduleNextWake(now);
@@ -161,61 +165,31 @@ internal sealed class SplitFlapBoard : FrameworkElement
 
     private void ScheduleNextWake(DateTimeOffset now)
     {
-        if (!started)
+        if (!started || schedule.NextWake is not { } deadline)
         {
             return;
-        }
-
-        var deadline = nextContentUpdate;
-        if (ShouldIdleShuffle && nextIdleUpdate < deadline)
-        {
-            deadline = nextIdleUpdate;
         }
 
         scheduler.Interval = TimeSpan.FromMilliseconds(Math.Max(10, (deadline - now).TotalMilliseconds));
         scheduler.Start();
     }
 
-    private DateTimeOffset NextContentDeadline(DateTimeOffset now)
-    {
-        return settings.DisplayMode switch
-        {
-            FlaplineDisplayMode.Clock => new DateTimeOffset(
-                now.Year,
-                now.Month,
-                now.Day,
-                now.Hour,
-                now.Minute,
-                now.Second,
-                now.Offset
-            ).AddSeconds(1),
-            FlaplineDisplayMode.Date => now.Date.AddDays(1),
-            _ => now.AddSeconds(settings.MessageHoldSeconds + settings.InterWaveDelaySeconds)
-        };
-    }
-
-    private string[,] CurrentTargets(bool advanceMessage)
+    private string[,] CurrentTargets(DateTimeOffset now, bool advanceMessage)
     {
         switch (settings.DisplayMode)
         {
             case FlaplineDisplayMode.Random:
                 return FlaplineCore.RandomTargets(rows, columns, random);
             case FlaplineDisplayMode.Clock:
-                return FlaplineCore.TextTargets(new[] { DateTime.Now.ToString("HH:mm:ss") }, rows, columns);
+                return FlaplineCore.TextTargets(new[] { now.ToString("HH:mm:ss") }, rows, columns);
             case FlaplineDisplayMode.Date:
-                return FlaplineCore.TextTargets(new[] { DateTime.Now.ToString("d", CultureInfo.CurrentCulture) }, rows, columns);
+                return FlaplineCore.TextTargets(new[] { now.ToString("d", CultureInfo.CurrentCulture) }, rows, columns);
             default:
-                var messages = settings.Messages;
-                if (advanceMessage)
-                {
-                    messageIndex = (messageIndex + 1) % messages.Length;
-                }
-                var selected = messages[messageIndex % messages.Length];
-                return FlaplineCore.TextTargets(new[] { selected }, rows, columns);
+                return pager.Targets(settings.Messages, rows, columns, advanceMessage);
         }
     }
 
-    private void SetImmediate(string[,] targets)
+    private void SetImmediate(string[,] targets, DateTimeOffset now)
     {
         for (var row = 0; row < rows; row++)
         {
@@ -224,18 +198,17 @@ internal sealed class SplitFlapBoard : FrameworkElement
                 cells[row, column].SetImmediate(targets[row, column]);
             }
         }
-        RenderAllCells(DateTimeOffset.Now);
+        RenderAllCells(now);
     }
 
     private void StartWave(string[,] targets, DateTimeOffset now)
     {
         for (var column = 0; column < columns; column++)
         {
-            var columnDelay = TimeSpan.FromMilliseconds(column * 60);
             for (var row = 0; row < rows; row++)
             {
-                var jitter = TimeSpan.FromMilliseconds(random.Next(0, 41));
-                cells[row, column].Begin(targets[row, column], now + columnDelay + jitter, FlipDuration);
+                var delay = schedule.WaveDelay(column, random.Next(0, 41));
+                cells[row, column].Begin(targets[row, column], now + delay, BoardSchedule.FlipDuration);
             }
         }
         StartAnimationTimerIfNeeded();
@@ -264,7 +237,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
             {
                 continue;
             }
-            cell.Begin(FlaplineCore.IdleSuccessor(cell.Current), now, FlipDuration);
+            cell.Begin(FlaplineCore.IdleSuccessor(cell.Current), now, BoardSchedule.FlipDuration);
         }
         StartAnimationTimerIfNeeded();
     }
@@ -299,6 +272,11 @@ internal sealed class SplitFlapBoard : FrameworkElement
         if (!active)
         {
             animationTimer.Stop();
+            if (started && schedule.NextContent is null)
+            {
+                schedule.Display(now, animating: false);
+                ScheduleNextWake(now);
+            }
         }
     }
 
@@ -313,9 +291,6 @@ internal sealed class SplitFlapBoard : FrameworkElement
         }
         return false;
     }
-
-    private bool ShouldIdleShuffle => settings.IdleShuffleEnabled
-        && settings.DisplayMode != FlaplineDisplayMode.Clock;
 
     private void RenderAllCells(DateTimeOffset now)
     {
@@ -403,7 +378,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
         internal string Current { get; private set; } = " ";
         internal string Target { get; private set; } = " ";
         internal DateTimeOffset Start { get; private set; }
-        internal TimeSpan Duration { get; private set; } = FlipDuration;
+        internal TimeSpan Duration { get; private set; } = BoardSchedule.FlipDuration;
         internal bool IsTransitioning => Current != Target;
 
         internal void SetImmediate(string value)

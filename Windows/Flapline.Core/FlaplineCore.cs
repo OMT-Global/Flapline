@@ -16,7 +16,16 @@ public static class FlaplineCore
         return index < 0 ? " " : Drum[(index + 1) % Drum.Length];
     }
 
+    internal static (int Inset, int Rows, int Columns) ContentArea(int rows, int columns)
+    {
+        var inset = rows > 2 && columns > 2 ? 1 : 0;
+        return (inset, rows - inset * 2, columns - inset * 2);
+    }
+
     public static string[,] TextTargets(IEnumerable<string> sourceLines, int rows, int columns)
+        => Layout(sourceLines.Select(TextElements), rows, columns);
+
+    internal static string[,] Layout(IEnumerable<IEnumerable<string>> sourceLines, int rows, int columns)
     {
         var targets = EmptyTargets(rows, columns);
         if (rows == 0 || columns == 0)
@@ -24,11 +33,9 @@ public static class FlaplineCore
             return targets;
         }
 
-        var inset = rows > 2 && columns > 2 ? 1 : 0;
-        var contentRows = Math.Max(1, rows - inset * 2);
-        var contentColumns = Math.Max(1, columns - inset * 2);
+        var (inset, contentRows, contentColumns) = ContentArea(rows, columns);
         var lines = sourceLines
-            .SelectMany(line => Wrap(TextElements(line), contentColumns))
+            .SelectMany(line => Wrap(line, contentColumns))
             .Take(contentRows)
             .ToArray();
         var startRow = inset + Math.Max(0, (contentRows - lines.Length) / 2);

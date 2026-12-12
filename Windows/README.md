@@ -13,7 +13,7 @@ row density, and the classic, terminal, and monochrome themes. Settings stay in
 
 ## Build
 
-Install the .NET 8 SDK on Windows, then run:
+Install the .NET 10 LTS SDK on Windows, then run:
 
 ```powershell
 .\Windows\build.ps1 -Runtime win-x64
@@ -37,6 +37,16 @@ From an elevated PowerShell window:
 The installer copies the `.scr` into `%WINDIR%\System32` and opens the Windows
 Screen Saver Settings pane. Double-clicking the build artifact opens the same
 options window without installing it.
+
+## Display timing
+
+Clock digits flip together at the start of each second. Date mode updates at
+local midnight. Neither mode shuffles displayed characters.
+
+Messages that exceed one screen continue on the next wave. Each display keeps
+its own place, including when the board resizes. In message and random modes,
+the hold starts when the last flap settles. The time between waves follows the
+hold, with optional idle shuffle during that interval only.
 
 ## CPU behavior
 
