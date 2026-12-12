@@ -16,7 +16,11 @@ final class SplitFlapView: ScreenSaverView {
     private var windowObservers: [NSObjectProtocol] = []
     private var isClockRunning = false
     private var isPreviewInstance = false
-    private var configuration = SplitFlapConfigurationStore.load()
+    private var profile = SplitFlapConfiguration()
+    private var configuration = SplitFlapConfiguration()
+    private var programStart: TimeInterval = 0
+    private var programTimer: Timer?
+    private var nextFetch: [URL: TimeInterval] = [:]
     private var motionObserver: NSObjectProtocol?
     private var profilesObserver: NSObjectProtocol?
     private static let profilesChanged = Notification.Name("app.flapline.profilesChanged")
@@ -41,7 +45,8 @@ final class SplitFlapView: ScreenSaverView {
 
     private func setup(isPreview: Bool) {
         isPreviewInstance = isPreview
-        configuration = effectiveConfiguration()
+        profile = effectiveConfiguration()
+        configuration = profile.resolved(at: Date())
         motionObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil, queue: .main
@@ -55,7 +60,9 @@ final class SplitFlapView: ScreenSaverView {
 
         rootLayer = CALayer()
         rootLayer.frame = bounds
-        rootLayer.backgroundColor = configuration.palette.screenBg
+        // The grid owns its palette background. A black backing lets night
+        // mode dim both the lettering and even bright custom backgrounds.
+        rootLayer.backgroundColor = NSColor.black.cgColor
         layer = rootLayer
 
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
@@ -68,6 +75,7 @@ final class SplitFlapView: ScreenSaverView {
         )
         rootLayer.addSublayer(g.containerLayer)
         grid = g
+        configuration.applyAppearance(to: g.containerLayer, at: Date())
 
         clock = DisplayClock(grid: g, configuration: configuration, isPreview: isPreview)
         clock?.showImmediateFrame()
@@ -81,6 +89,7 @@ final class SplitFlapView: ScreenSaverView {
         if let motionObserver { NSWorkspace.shared.notificationCenter.removeObserver(motionObserver) }
         if let profilesObserver { NotificationCenter.default.removeObserver(profilesObserver) }
         removeWindowObservers()
+        programTimer?.invalidate()
         stopMessageFeedRefresh()
         clock?.stop()
     }
@@ -176,9 +185,14 @@ final class SplitFlapView: ScreenSaverView {
         guard rootLayer != nil else { return }
         stopClock()
         feedStatus = ""
-        let updated = effectiveConfiguration()
+        nextFetch.removeAll()
+        profile = effectiveConfiguration()
+        render(profile.resolved(at: Date()))
+        updateClockForVisibility()
+    }
+
+    private func render(_ updated: SplitFlapConfiguration) {
         configuration = updated
-        rootLayer.backgroundColor = updated.palette.screenBg
 
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         grid?.rebuild(
@@ -187,9 +201,9 @@ final class SplitFlapView: ScreenSaverView {
             scale: scale,
             configuration: updated
         )
+        if let grid { updated.applyAppearance(to: grid.containerLayer, at: Date()) }
         clock?.update(configuration: updated)
-        clock?.showImmediateFrame()
-        updateClockForVisibility(restartIfRunning: true)
+        clock?.showImmediateFrame(advanceMessages: isClockRunning)
     }
 
     private func observeCurrentWindow() {
@@ -242,6 +256,10 @@ final class SplitFlapView: ScreenSaverView {
             return
         }
 
+        if !isClockRunning {
+            programStart = CACurrentMediaTime()
+            updateProgram()
+        }
         if restartIfRunning || !isClockRunning {
             clock?.start(screen: window?.screen ?? NSScreen.main)
             isClockRunning = true
@@ -249,7 +267,34 @@ final class SplitFlapView: ScreenSaverView {
         }
     }
 
+    // Elapsed time keeps playlist slots independent of delays in rendering or
+    // fetching content. Calendar boundaries drive night, holiday and protection.
+    private func updateProgram() {
+        programTimer?.invalidate()
+        let now = Date()
+        let elapsed = CACurrentMediaTime() - programStart
+        let next = profile.resolved(at: now, elapsed: elapsed)
+        if next.displayMode != configuration.displayMode || next.theme != configuration.theme
+            || next.messageSource != configuration.messageSource {
+            stopMessageFeedRefresh()
+            feedStatus = ""
+            render(next)
+            if isClockRunning { refreshMessageFeedIfNeeded() }
+        } else if let grid {
+            next.applyAppearance(to: grid.containerLayer, at: now)
+        }
+        guard let delay = profile.appearanceDelay(at: now, elapsed: elapsed) else { return }
+        let timer = Timer(fire: now.addingTimeInterval(max(0.02, delay)), interval: 0, repeats: false) { [weak self] _ in
+            guard let self, self.isClockRunning else { return }
+            self.updateProgram()
+        }
+        programTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     private func stopClock() {
+        programTimer?.invalidate()
+        programTimer = nil
         guard isClockRunning else { return }
         clock?.stop()
         isClockRunning = false
@@ -257,27 +302,48 @@ final class SplitFlapView: ScreenSaverView {
     }
 
     private func refreshMessageFeedIfNeeded() {
-        let privateSource = configuration.messageSource == .localFile || configuration.messageSource == .weather
-        guard !(isPreviewInstance && privateSource), configuration.displayMode == .messages,
+        guard !isPreviewInstance, configuration.displayMode == .messages,
               configuration.messageSource != .manual
         else {
             stopMessageFeedRefresh()
             return
         }
 
+        let minimum: TimeInterval
+        switch configuration.messageSource {
+        case .weather: minimum = WeatherBoard.refreshInterval
+        case .rss: minimum = Headlines.refreshInterval
+        default: minimum = 60
+        }
+        let interval = max(minimum, configuration.contentRefreshSeconds)
+        if let url = SplitFlapMessageFeedLoader.feedURL(for: configuration) {
+            let now = CACurrentMediaTime()
+            if let deadline = nextFetch[url], deadline > now {
+                let cached = configuration.messageSource == .rss
+                    ? SplitFlapConfigurationStore.cachedHeadlines(for: url)
+                    : SplitFlapConfigurationStore.cachedFeedMessages(for: url)
+                if !cached.isEmpty {
+                    let display = configuration.messageSource == .weather
+                        ? SplitFlapMessageFeedLoader.cachedReport(cached)
+                        : cached.split(whereSeparator: \.isNewline).map(String.init)
+                    applyFetchedMessages(display)
+                }
+                scheduleMessageFeedRefresh(after: deadline - now)
+                return
+            }
+            nextFetch[url] = now + interval
+        }
         messageFeedLoader.load(configuration: configuration, status: { [weak self] feedback in
             self?.feedStatus = feedback
         }) { [weak self] messages in
             self?.applyFetchedMessages(messages)
         }
-        scheduleMessageFeedRefresh()
+        scheduleMessageFeedRefresh(after: interval)
     }
 
-    private func scheduleMessageFeedRefresh() {
+    private func scheduleMessageFeedRefresh(after interval: TimeInterval) {
         messageFeedRefreshTimer?.invalidate()
-        let minimum = configuration.messageSource == .weather ? WeatherBoard.refreshInterval : 60
-        let interval = max(minimum, configuration.contentRefreshSeconds)
-        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+        let timer = Timer(fire: Date(timeIntervalSinceNow: interval), interval: 0, repeats: false) { [weak self] _ in
             self?.refreshMessageFeedIfNeeded()
         }
         RunLoop.main.add(timer, forMode: .common)

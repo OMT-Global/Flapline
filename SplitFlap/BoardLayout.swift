@@ -76,7 +76,7 @@ struct BoardLayout: Codable {
                 let width = min(18 + digitsWidth, columns - 1) - digits.count
                 return [label.padding(toLength: width, withPad: " ", startingAt: 0) + " " + digits]
             }
-        case .messages, .random:
+        case .messages, .random, .playlist, .countdown, .departures, .holiday:
             return []
         }
     }
@@ -154,7 +154,8 @@ struct PortableLayout: Codable {
     static func decode(_ data: Data) throws -> SplitFlapConfiguration {
         guard data.count <= byteLimit else { throw Problem.invalid }
         let file = try JSONDecoder().decode(Self.self, from: data)
-        guard file.version == 1, file.messages.utf8.count <= 64 * 1024, (4...24).contains(file.rows),
+        guard ![.playlist, .countdown, .departures].contains(file.mode),
+              file.version == 1, file.messages.utf8.count <= 64 * 1024, (4...24).contains(file.rows),
               (0...30).contains(file.holdSeconds), (2...60).contains(file.intervalSeconds)
         else { throw Problem.invalid }
         var config = SplitFlapConfiguration()

@@ -327,6 +327,7 @@ final class SplitFlapPanel {
         to target: SplitFlapCharacter,
         beginTime: CFTimeInterval,
         direct: Bool,
+        rapid: Bool = false,
         batchedTransaction: Bool,
         shouldContinue: @escaping () -> Bool,
         completion: (() -> Void)?
@@ -336,10 +337,11 @@ final class SplitFlapPanel {
         guard !isFlipping else { completion?(); return }
 
         // Clock rollovers must finish in one flip, even across the drum seam.
-        if direct || steps == 1 {
+        if rapid || direct || steps == 1 {
             flipSingleStep(
                 to: target,
                 beginTime: beginTime,
+                rapid: rapid,
                 batchedTransaction: batchedTransaction,
                 shouldContinue: shouldContinue,
                 completion: completion
@@ -480,6 +482,7 @@ final class SplitFlapPanel {
     private func flipSingleStep(
         to target: SplitFlapCharacter,
         beginTime: CFTimeInterval,
+        rapid: Bool,
         batchedTransaction: Bool,
         shouldContinue: @escaping () -> Bool,
         completion: (() -> Void)?
@@ -505,8 +508,9 @@ final class SplitFlapPanel {
         bottomFlapContainer.contents = targetBottom
         bottomFlapContainer.opacity = 0
 
-        let fall = FlipAnimator.topFallDuration
-        let rise = FlipAnimator.bottomRiseDuration
+        let scale = rapid ? 0.5 : 1.0
+        let fall = FlipAnimator.topFallDuration * scale
+        let rise = FlipAnimator.bottomRiseDuration * scale
         let total = fall + rise
 
         let topRotation = CABasicAnimation(keyPath: "transform.rotation.x")
