@@ -38,8 +38,17 @@ internal static class LayoutTests
         check(!BoardClock.ValidZones([""]) && !BoardClock.ValidZones(["Bogus/Zone"]) &&
             !BoardClock.ValidZones(new string[9]) && BoardClock.ValidZones(["UTC"]), "Invalid zone handling failed.");
         schedule.Display(midnight, true);
-        check(schedule.NextWake == midnight.AddSeconds(54) && schedule.WaveDelay(44, 12) == TimeSpan.Zero,
+        check(schedule.NextWake == midnight.AddSeconds(4) && schedule.WaveDelay(44, 12) == TimeSpan.Zero,
             "World clock should not stagger or idle.");
+        settings.TargetRows = 4;
+        settings.Zones = ["UTC", "Europe/London", "Asia/Tokyo"];
+        clock = new BoardClock(settings);
+        var cities = clock.Lines(dst, 18).Concat(clock.Lines(dst.AddSeconds(10), 18)).ToArray();
+        check(cities.Length == 3 && cities.Any(c => c.StartsWith("Tokyo")),
+            "All cities should be reachable on a two-line board.");
+        var narrow = clock.Lines(dst, 8);
+        check(narrow.Length == 2 && narrow[1].Contains(':') &&
+            narrow[0] != clock.Lines(dst.AddSeconds(10), 8)[0], "Separate narrow labels and rotate overflow.");
         settings.DisplayMode = FlaplineDisplayMode.Messages;
         foreach (var system in new[] { true, false })
         {

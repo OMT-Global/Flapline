@@ -26,7 +26,10 @@ public sealed class BoardSchedule(FlaplineSettings settings)
 
     private DateTimeOffset NextTick(DateTimeOffset now)
     {
-        var period = settings.ShowSeconds ? TimeSpan.TicksPerSecond : TimeSpan.TicksPerMinute;
+        // Overflow cities rotate every ten seconds, even with seconds hidden.
+        var period = settings.ShowSeconds ? TimeSpan.TicksPerSecond
+            : settings.DisplayMode == FlaplineDisplayMode.World ? 10 * TimeSpan.TicksPerSecond
+            : TimeSpan.TicksPerMinute;
         return now.AddTicks(period - now.Ticks % period);
     }
 

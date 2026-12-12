@@ -29,14 +29,20 @@ public sealed class BoardClock(FlaplineSettings settings)
     {
         if (settings.DisplayMode == FlaplineDisplayMode.World)
         {
-            return zones.Select((zone, index) =>
-            {
-                var identifier = settings.Zones[index];
-                var label = identifier[(identifier.LastIndexOf('/') + 1)..].Replace('_', ' ');
-                var time = Time(TimeZoneInfo.ConvertTime(now, zone));
-                var width = Math.Max(1, columns - time.Length - 1);
-                return label[..Math.Min(label.Length, width)].PadRight(width) + " " + time;
-            }).ToArray();
+            var times = zones.Select(zone => Time(TimeZoneInfo.ConvertTime(now, zone))).ToArray();
+            var width = columns - times.Max(t => t.Length) - 1;
+            var narrow = width < 3;
+            var capacity = Math.Max(1, (settings.TargetRows - 2) / (narrow ? 2 : 1));
+            var pages = (zones.Length + capacity - 1) / capacity;
+            var page = (int)(now.UtcTicks / (10 * TimeSpan.TicksPerSecond) % pages);
+            return settings.Zones.Select((id, i) => (id, time: times[i]))
+                .Skip(page * capacity).Take(capacity).SelectMany(city =>
+                {
+                    var label = city.id[(city.id.LastIndexOf('/') + 1)..].Replace('_', ' ');
+                    if (narrow) return new[] { label[..Math.Min(label.Length, columns)], city.time };
+                    return new[] { label[..Math.Min(label.Length, width)].PadRight(columns - city.time.Length - 1)
+                        + " " + city.time };
+                }).ToArray();
         }
         if (settings.DisplayMode == FlaplineDisplayMode.Clock) return [Time(now)];
 
