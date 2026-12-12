@@ -104,6 +104,8 @@ public sealed class PortableLayout
     private void Validate()
     {
         if (Version != 1) throw new InvalidDataException("Choose a version 1 board layout.");
+        if (Mode is "playlist" or "departures" or "countdown")
+            throw new InvalidDataException("Playlists, departures and countdowns use local data. Choose a different mode to export a layout.");
         if (Messages is null || Encoding.UTF8.GetByteCount(Messages) > MaxMessageBytes)
             throw new InvalidDataException("Supply messages totaling up to 64 KiB.");
         if (Rows is < FlaplineSettings.MinimumTargetRows or > FlaplineSettings.MaximumTargetRows ||

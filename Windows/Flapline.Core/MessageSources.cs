@@ -83,13 +83,28 @@ public static partial class MessageSources
     public static TimeSpan? RefreshPeriod(FlaplineSettings settings, bool preview) =>
         preview || settings.DisplayMode != FlaplineDisplayMode.Messages ? null : settings.Source switch
         {
+            MessageSource.Rss when Headlines.RequestUri(settings.Program.RssUrl) != null => Headlines.RefreshInterval,
             MessageSource.File => TimeSpan.FromMinutes(1),
             MessageSource.Weather => WeatherBoard.RefreshInterval,
             _ => null
         };
 
+    // Keep the raw forecast in memory. Unit changes must apply even when
+    // revisiting a cached slot. Feed titles are text, never schedule rules.
+    public static string[] Display(FlaplineSettings settings, string[]? cached, DateTimeOffset now)
+    {
+        if (cached is not { Length: > 0 }) return Active(settings.Messages, now);
+        return settings.Source switch
+        {
+            MessageSource.Rss => cached,
+            MessageSource.Weather => [WeatherBoard.Format(cached[0], settings.Program.Units)],
+            _ => Active(cached, now)
+        };
+    }
+
     public static async Task<string[]?> RefreshAsync(FlaplineSettings settings, CancellationToken token)
     {
+        if (settings.Source == MessageSource.Rss) return await Headlines.LoadAsync(settings.Program.RssUrl, token);
         if (settings.Source == MessageSource.File) return await Task.Run(() => ReadFile(settings.MessageFile), token);
         if (settings.Source == MessageSource.Weather &&
             await WeatherBoard.LoadAsync(settings.Coordinates, token) is { } forecast)

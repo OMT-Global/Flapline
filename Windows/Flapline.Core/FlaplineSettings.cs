@@ -11,14 +11,19 @@ public enum FlaplineDisplayMode
     Clock,
     Date,
     Combined,
-    World
+    World,
+    Playlist,
+    Countdown,
+    Departures,
+    Holiday
 }
 
 public enum MessageSource
 {
     Manual,
     File,
-    Weather
+    Weather,
+    Rss
 }
 
 public enum DateDisplay
@@ -33,7 +38,13 @@ public enum FlaplineTheme
     Classic,
     Terminal,
     Monochrome,
-    Custom
+    Custom,
+    Railway,
+    Airport,
+    Diner,
+    White,
+    Neon,
+    Cyberpunk
 }
 
 public sealed class FlaplineSettings
@@ -67,10 +78,13 @@ public sealed class FlaplineSettings
     public bool SoundEnabled { get; set; }
     public int SoundVolume { get; set; } = 30;
 
+    public BoardProgram Program { get; set; } = new();
+
     public FlaplineSettings Copy()
     {
         var copy = (FlaplineSettings)MemberwiseClone();
         copy.Zones = (string[])Zones.Clone();
+        copy.Program = Program with { };
         return copy;
     }
 
@@ -81,6 +95,8 @@ public sealed class FlaplineSettings
     {
         if (!Enum.IsDefined(DisplayMode)) DisplayMode = FlaplineDisplayMode.Messages;
         if (!Enum.IsDefined(Source)) Source = MessageSource.Manual;
+        Program ??= new();
+        Program.RssUrl ??= "";
         MessageFile ??= "";
         Coordinates ??= "";
         SoundVolume = Math.Clamp(SoundVolume, 0, 100);

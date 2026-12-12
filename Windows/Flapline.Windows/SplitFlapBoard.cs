@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -16,17 +17,22 @@ internal sealed class SplitFlapBoard : FrameworkElement
 {
     private const double Gap = 2;
 
-    private readonly FlaplineSettings settings;
+    private readonly FlaplineSettings saved;
+    private FlaplineSettings settings;
+    private readonly Stopwatch elapsed = new();
+    private readonly DispatcherTimer programTimer = new(DispatcherPriority.Background);
+    private readonly SourceCache cache = new();
+    private bool requested;
     private readonly Random random = new();
     private readonly DispatcherTimer scheduler;
     private readonly DispatcherTimer animationTimer;
     private readonly Dictionary<TextCacheKey, FormattedText> textCache = new();
-    private readonly Palette palette;
+    private Palette palette;
     private readonly VisualCollection visuals;
     private CellState[,] cells = new CellState[0, 0];
     private DrawingVisual[,] cellVisuals = new DrawingVisual[0, 0];
-    private readonly BoardSchedule schedule;
-    private readonly BoardClock clock;
+    private BoardSchedule schedule;
+    private BoardClock clock;
     private readonly MessagePager pager = new();
     private bool started;
     private readonly bool preview;
@@ -45,8 +51,11 @@ internal sealed class SplitFlapBoard : FrameworkElement
     internal SplitFlapBoard(FlaplineSettings settings, bool preview = true)
     {
         this.preview = preview;
+        settings.Normalize();
+        saved = settings;
         this.settings = settings;
-        this.settings.Normalize();
+        programTimer.Tick += (_, _) => UpdateProgram();
+        IsVisibleChanged += (_, _) => UpdateVisibility();
         schedule = new BoardSchedule(settings);
         clock = new BoardClock(settings);
         palette = Palette.For(settings);
@@ -70,22 +79,89 @@ internal sealed class SplitFlapBoard : FrameworkElement
 
     internal void Start()
     {
-        if (started)
+        requested = true;
+        UpdateVisibility();
+    }
+
+    internal void Stop()
+    {
+        requested = false;
+        UpdateVisibility();
+    }
+
+    private void UpdateVisibility()
+    {
+        var visible = requested && IsVisible;
+        if (started == visible) return;
+        started = visible;
+        if (!visible)
         {
+            elapsed.Stop();
+            programTimer.Stop();
+            StopRefresh();
+            if (click != null)
+            {
+                click.Stop();
+                click.Stream?.Dispose();
+                click.Dispose();
+                click = null;
+            }
+            SystemParameters.StaticPropertyChanged -= SystemPreferenceChanged;
+            scheduler.Stop();
+            animationTimer.Stop();
             return;
         }
 
-        started = true;
+        elapsed.Start();
         SystemParameters.StaticPropertyChanged += SystemPreferenceChanged;
-        schedule.SystemReducedMotion = !SystemParameters.ClientAreaAnimation;
-        RebuildGrid();
-        if (MessageSources.RefreshPeriod(settings, preview) is { } period)
-        {
-            refresh = new CancellationTokenSource();
-            _ = RefreshMessages(period, refresh.Token);
-        }
+        UpdateProgram(force: true);
         if (FlipClick.Enabled(settings, preview))
             click = new SoundPlayer(new MemoryStream(FlipClick.Wave(settings.SoundVolume)));
+    }
+
+    private void UpdateProgram(bool force = false)
+    {
+        programTimer.Stop();
+        if (!started) return;
+        var now = DateTimeOffset.Now;
+        var (active, delay) = BoardRuntime.Resolve(saved, elapsed.Elapsed.TotalSeconds, now);
+        if (delay is { } interval)
+        {
+            programTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(10, interval.TotalMilliseconds));
+            programTimer.Start();
+        }
+        if (force || active.DisplayMode != settings.DisplayMode || active.Source != settings.Source ||
+            active.Theme != settings.Theme)
+        {
+            StopRefresh();
+            settings = active;
+            schedule = new BoardSchedule(settings) { SystemReducedMotion = !SystemParameters.ClientAreaAnimation };
+            clock = new BoardClock(settings);
+            palette = Palette.For(settings);
+            externalMessages = cache.Get(settings.Source);
+            RebuildGrid();
+            if (MessageSources.RefreshPeriod(settings, preview) is { } period)
+            {
+                refresh = new CancellationTokenSource();
+                _ = RefreshMessages(period, refresh.Token);
+            }
+        }
+        UpdateEffects(now);
+    }
+
+    private void UpdateEffects(DateTimeOffset now)
+    {
+        var (opacity, x, y) = BoardRuntime.Effects(settings.Program, now, schedule.ReducedMotion);
+        Opacity = opacity;
+        RenderTransform = x == 0 && y == 0 ? Transform.Identity : new TranslateTransform(x, y);
+    }
+
+    private void StopRefresh()
+    {
+        refresh?.Cancel();
+        refresh?.Dispose();
+        refresh = null;
+        externalMessages = null;
     }
 
     // A single loop per active board survives resizes and system preference changes.
@@ -96,8 +172,15 @@ internal sealed class SplitFlapBoard : FrameworkElement
         {
             while (!token.IsCancellationRequested)
             {
+                var delay = cache.Reserve(settings.Source, TimeSpan.FromMilliseconds(Environment.TickCount64), period);
+                if (delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(delay, token);
+                    continue;
+                }
                 var next = await MessageSources.RefreshAsync(settings, token);
                 if (token.IsCancellationRequested) return;
+                cache.Store(settings.Source, next);
                 if (!(next ?? []).SequenceEqual(externalMessages ?? []))
                 {
                     externalMessages = next;
@@ -109,29 +192,11 @@ internal sealed class SplitFlapBoard : FrameworkElement
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    internal void Stop()
-    {
-        started = false;
-        refresh?.Cancel();
-        refresh?.Dispose();
-        refresh = null;
-        externalMessages = null;
-        if (click != null)
-        {
-            click.Stop();
-            click.Stream?.Dispose();
-            click.Dispose();
-            click = null;
-        }
-        SystemParameters.StaticPropertyChanged -= SystemPreferenceChanged;
-        scheduler.Stop();
-        animationTimer.Stop();
-    }
-
     private void SystemPreferenceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (schedule.SystemReducedMotion == !SystemParameters.ClientAreaAnimation) return;
         schedule.SystemReducedMotion = !SystemParameters.ClientAreaAnimation;
+        UpdateEffects(DateTimeOffset.Now);
         RebuildGrid();
     }
 
@@ -157,9 +222,16 @@ internal sealed class SplitFlapBoard : FrameworkElement
         panelHeight = Math.Max(4, Math.Floor((ActualHeight - Gap * (rows + 1)) / rows));
         panelWidth = Math.Max(3, Math.Floor(panelHeight * 0.62));
         if (settings.DisplayMode is FlaplineDisplayMode.Clock or FlaplineDisplayMode.Date
-            or FlaplineDisplayMode.Combined or FlaplineDisplayMode.World)
+            or FlaplineDisplayMode.Combined or FlaplineDisplayMode.World or FlaplineDisplayMode.Countdown
+            or FlaplineDisplayMode.Departures or FlaplineDisplayMode.Holiday)
         {
-            int minimum = settings.DisplayMode == FlaplineDisplayMode.World ? 26 : 16;
+            int minimum = settings.DisplayMode switch
+            {
+                FlaplineDisplayMode.World => 26,
+                FlaplineDisplayMode.Departures => 34,
+                FlaplineDisplayMode.Countdown or FlaplineDisplayMode.Holiday => 24,
+                _ => 16
+            };
             panelWidth = Math.Clamp(Math.Floor((ActualWidth + Gap) / minimum) - Gap, 3, panelWidth);
             panelHeight = Math.Min(panelHeight, Math.Floor(panelWidth / 0.62));
         }
@@ -217,6 +289,12 @@ internal sealed class SplitFlapBoard : FrameworkElement
         var now = DateTimeOffset.Now;
         if (now >= schedule.NextContent)
         {
+            if (settings.DisplayMode == FlaplineDisplayMode.Holiday &&
+                !settings.Theme.ToString().Equals(settings.Program.HolidayTheme(now), StringComparison.OrdinalIgnoreCase))
+            {
+                UpdateProgram();
+                return;
+            }
             var targets = CurrentTargets(now, advanceMessage: true);
             if (schedule.CanAnimate(now))
             {
@@ -252,6 +330,10 @@ internal sealed class SplitFlapBoard : FrameworkElement
     {
         switch (settings.DisplayMode)
         {
+            case FlaplineDisplayMode.Countdown:
+            case FlaplineDisplayMode.Departures:
+            case FlaplineDisplayMode.Holiday:
+                return BoardRuntime.Targets(settings, now, rows, columns);
             case FlaplineDisplayMode.Random:
                 return FlaplineCore.RandomTargets(rows, columns, random);
             case FlaplineDisplayMode.Clock:
@@ -260,7 +342,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
             case FlaplineDisplayMode.World:
                 return FlaplineCore.TextTargets(clock.Lines(now, Math.Max(1, columns - 2)), rows, columns);
             default:
-                var messages = MessageSources.Active(externalMessages ?? settings.Messages, now);
+                var messages = MessageSources.Display(settings, externalMessages, now);
                 return pager.Targets(messages, rows, columns, advanceMessage);
         }
     }
@@ -284,7 +366,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
             for (var row = 0; row < rows; row++)
             {
                 var delay = schedule.WaveDelay(column, random.Next(0, 41));
-                cells[row, column].Begin(targets[row, column], now + delay, BoardSchedule.FlipDuration);
+                cells[row, column].Begin(targets[row, column], now + delay, schedule.Duration);
             }
         }
         StartAnimationTimerIfNeeded();
@@ -313,7 +395,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
             {
                 continue;
             }
-            cell.Begin(FlaplineCore.IdleSuccessor(cell.Current), now, BoardSchedule.FlipDuration);
+            cell.Begin(FlaplineCore.IdleSuccessor(cell.Current), now, schedule.Duration);
         }
         StartAnimationTimerIfNeeded();
     }
@@ -325,7 +407,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
             animationTimer.Start();
             // The dispatcher is shared by all screens. One click per batch
             // avoids layering hundreds of simultaneous flap sounds.
-            if (click != null && ClickGate.TryPlay(Environment.TickCount64))
+            if (click != null && !settings.Program.IsNight(DateTimeOffset.Now) && ClickGate.TryPlay(Environment.TickCount64))
             {
                 try
                 {
@@ -513,13 +595,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
     {
         internal static Palette For(FlaplineSettings settings)
         {
-            var colors = settings.Theme switch
-            {
-                FlaplineTheme.Custom => (Screen: "#080808", Panel: settings.Background, Character: settings.Foreground, Divider: "#000000"),
-                FlaplineTheme.Terminal => (Screen: "#030706", Panel: "#050D0A", Character: "#59FF94", Divider: "#000504"),
-                FlaplineTheme.Monochrome => (Screen: "#090909", Panel: "#141416", Character: "#F0F0E6", Divider: "#040405"),
-                _ => (Screen: "#0D0B08", Panel: "#191713", Character: "#F6B73C", Divider: "#050403")
-            };
+            var colors = BoardRuntime.Colors(settings);
             var screen = FrozenBrush(colors.Screen);
             var panel = FrozenBrush(colors.Panel);
             var character = FrozenBrush(colors.Character);

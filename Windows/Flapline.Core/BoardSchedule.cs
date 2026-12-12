@@ -15,19 +15,23 @@ public sealed class BoardSchedule(FlaplineSettings settings)
     public DateTimeOffset? NextWake => NextIdle < NextContent ? NextIdle : NextContent;
 
     public bool SystemReducedMotion { get; set; }
-    private bool Static => settings.ReducedMotion || SystemReducedMotion;
+    public bool ReducedMotion => settings.ReducedMotion || SystemReducedMotion || settings.Program.Speed == "instant";
+    public TimeSpan Duration => settings.Program.Speed == "rapid" ? FlipDuration / 2 : FlipDuration;
     private bool ClockMode => settings.DisplayMode is FlaplineDisplayMode.Clock
-        or FlaplineDisplayMode.Combined or FlaplineDisplayMode.World;
+        or FlaplineDisplayMode.Combined or FlaplineDisplayMode.World
+        or FlaplineDisplayMode.Departures or FlaplineDisplayMode.Countdown or FlaplineDisplayMode.Holiday;
 
     // A late tick should show the current time immediately if a flip could
     // still be in progress when the next second arrives.
     public bool CanAnimate(DateTimeOffset now) =>
-        !Static && (!ClockMode || NextTick(now) - now > FlipDuration + FrameCadence);
+        !ReducedMotion && (!ClockMode || NextTick(now) - now > Duration + FrameCadence);
 
     private DateTimeOffset NextTick(DateTimeOffset now)
     {
         // Overflow cities rotate every ten seconds, even with seconds hidden.
-        var period = settings.ShowSeconds ? TimeSpan.TicksPerSecond
+        var period = settings.DisplayMode is FlaplineDisplayMode.Countdown or FlaplineDisplayMode.Departures
+            or FlaplineDisplayMode.Holiday ? 10 * TimeSpan.TicksPerSecond
+            : settings.ShowSeconds ? TimeSpan.TicksPerSecond
             : settings.DisplayMode == FlaplineDisplayMode.World ? 10 * TimeSpan.TicksPerSecond
             : TimeSpan.TicksPerMinute;
         return now.AddTicks(period - now.Ticks % period);
@@ -36,7 +40,7 @@ public sealed class BoardSchedule(FlaplineSettings settings)
     public TimeSpan WaveDelay(int column, int jitterMilliseconds) =>
         ClockMode
             ? TimeSpan.Zero
-            : TimeSpan.FromMilliseconds(column * 60 + jitterMilliseconds);
+            : TimeSpan.FromMilliseconds((column * 60 + jitterMilliseconds) * (settings.Program.Speed == "rapid" ? 0.5 : 1));
 
     public void Display(DateTimeOffset now, bool animating)
     {
@@ -46,6 +50,9 @@ public sealed class BoardSchedule(FlaplineSettings settings)
             case FlaplineDisplayMode.Clock:
             case FlaplineDisplayMode.Combined:
             case FlaplineDisplayMode.World:
+            case FlaplineDisplayMode.Departures:
+            case FlaplineDisplayMode.Countdown:
+            case FlaplineDisplayMode.Holiday:
                 NextContent = NextTick(now);
                 break;
             case FlaplineDisplayMode.Date:
@@ -60,7 +67,7 @@ public sealed class BoardSchedule(FlaplineSettings settings)
                 }
                 var holdUntil = now.AddSeconds(settings.MessageHoldSeconds);
                 NextContent = holdUntil.AddSeconds(settings.InterWaveDelaySeconds);
-                if (settings.IdleShuffleEnabled && !Static)
+                if (settings.IdleShuffleEnabled && !ReducedMotion)
                 {
                     ScheduleIdle(holdUntil);
                 }
@@ -70,17 +77,17 @@ public sealed class BoardSchedule(FlaplineSettings settings)
 
     public bool TakeIdleTick(DateTimeOffset now)
     {
-        if (Static || !(now >= NextIdle))
+        if (ReducedMotion || !(now >= NextIdle))
         {
             return false;
         }
         ScheduleIdle(now);
-        return now + FlipDuration + FrameCadence < NextContent;
+        return now + Duration + FrameCadence < NextContent;
     }
 
     private void ScheduleIdle(DateTimeOffset now)
     {
         var next = now + IdleCadence;
-        NextIdle = next + FlipDuration + FrameCadence < NextContent ? next : null;
+        NextIdle = next + Duration + FrameCadence < NextContent ? next : null;
     }
 }

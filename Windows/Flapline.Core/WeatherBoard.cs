@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -48,6 +49,12 @@ public static class WeatherBoard
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
     }
 
+    // Keep both scales in the cache so changing units works offline.
+    public static string Format(string message, string units) =>
+        units is "celsius" or "fahrenheit"
+            ? Regex.Replace(message, "(-?[0-9]+°C) / (-?[0-9]+°F)", units == "celsius" ? "$1" : "$2")
+            : message;
+
     private sealed record Current(double temperature_2m, int weather_code);
     private sealed record Daily(double[] temperature_2m_max, double[] temperature_2m_min);
     private sealed record Forecast(Current current, Daily daily);
@@ -74,7 +81,7 @@ public static class WeatherBoard
             _ => null
         };
         if (sky is null) return null;
-        static double Round(double value) => Math.Round(value, MidpointRounding.AwayFromZero);
+        static int Round(double value) => (int)Math.Round(value, MidpointRounding.AwayFromZero);
         static string Degrees(double c) => FormattableString.Invariant($"{Round(c)}°C / {Round(c * 1.8 + 32)}°F");
         return $"{sky} {Degrees(current.temperature_2m)}  TODAY LOW {Degrees(low)}  HIGH {Degrees(high)}  OPEN-METEO.COM";
     }
