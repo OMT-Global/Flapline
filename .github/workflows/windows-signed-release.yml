@@ -1,0 +1,79 @@
+name: Windows Signed Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing macOS release version without v at the default branch HEAD
+        required: true
+        type: string
+
+concurrency:
+  group: windows-signed-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  sign:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: windows-2025
+    environment: prod
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run offline release checks
+        run: ./Windows/test-release.ps1
+
+      - name: Verify the existing release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./Windows/release.ps1 -Step Check -Version $env:RELEASE_VERSION
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Test and stage both architectures
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Version = $env:RELEASE_VERSION
+          foreach ($runtime in 'win-x64', 'win-arm64') {
+            ./Windows/build.ps1 -Runtime $runtime
+          }
+
+      - name: Authenticate to the signing profile via OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign both screen savers
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: |
+            ${{ github.workspace }}\artifacts\win-x64\Flapline.scr
+            ${{ github.workspace }}\artifacts\win-arm64\Flapline.scr
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify signatures and timestamps, checksum and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./Windows/release.ps1 -Step Publish -Version $env:RELEASE_VERSION
