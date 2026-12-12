@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       app: ${{ steps.filter.outputs.app }}
+      windows: ${{ steps.filter.outputs.windows }}
       ci: ${{ steps.filter.outputs.ci }}
       apple: ${{ steps.filter.outputs.apple }}
     steps:
@@ -46,6 +47,9 @@ jobs:
               - 'docs/**'
               - 'SplitFlap/**'
               - 'SplitFlap.xcodeproj/**'
+              - 'Tests/**'
+            windows:
+              - 'Windows/**'
             ci:
               - 'project.bootstrap.yaml'
               - 'AGENTS.md'
@@ -60,15 +64,14 @@ jobs:
             apple:
               - 'SplitFlap/**'
               - 'SplitFlap.xcodeproj/**'
+              - 'Tests/**'
 
   fast-checks:
     name: Fast Checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: changes
-    if: >-
-      github.event.pull_request.draft == false &&
-      (needs.changes.outputs.app == 'true' || needs.changes.outputs.ci == 'true')
+    if: needs.changes.outputs.app == 'true' || needs.changes.outputs.windows == 'true' || needs.changes.outputs.ci == 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -77,28 +80,48 @@ jobs:
       - name: Run fast checks
         run: bash scripts/ci/run-fast-checks.sh
 
+  windows-checks:
+    name: Windows Checks
+    needs: changes
+    if: needs.changes.outputs.windows == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Select the SDK required by the core tests
+        id: sdk
+        run: |
+          [xml]$project = Get-Content Windows/Flapline.Windows.Tests/Flapline.Windows.Tests.csproj -Raw
+          $target = $project.Project.PropertyGroup.TargetFramework
+          if ($target -notmatch '^net(8|10)\.0$') {
+            throw "Unexpected test framework $target"
+          }
+          "version=$($Matches[1]).0.x" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: ${{ steps.sdk.outputs.version }}
+      - name: Run core tests and verify both screen saver packages
+        run: ./scripts/ci/test-windows-packages.ps1
+
   macos-checks:
     name: macOS Checks
     runs-on: macos-15
     timeout-minutes: 15
     needs: changes
-    if: >-
-      github.event.pull_request.draft == false &&
-      (needs.changes.outputs.apple == 'true' || needs.changes.outputs.ci == 'true')
+    if: needs.changes.outputs.apple == 'true' || needs.changes.outputs.ci == 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
-      - name: Run macOS validation
-        run: |
-          xcodebuild \
-            -project SplitFlap.xcodeproj \
-            -scheme SplitFlap \
-            -configuration Release \
-            -derivedDataPath build \
-            ONLY_ACTIVE_ARCH=NO \
-            build
+      - name: Build and run Swift regressions
+        run: bash scripts/ci/run-fast-checks.sh
 
   notarized-release-script-checks:
     name: Notarized Release Script Checks
@@ -185,6 +208,7 @@ jobs:
       - changes
       - fast-checks
       - macos-checks
+      - windows-checks
       - notarized-release-script-checks
       - validate-pr-description
       - validate-secrets
@@ -195,6 +219,7 @@ jobs:
             changes=${{ needs.changes.result }}
             fast-checks=${{ needs.fast-checks.result }}
             macos-checks=${{ needs.macos-checks.result }}
+            windows-checks=${{ needs.windows-checks.result }}
             notarized-release-script-checks=${{ needs.notarized-release-script-checks.result }}
             validate-pr-description=${{ needs.validate-pr-description.result }}
             validate-secrets=${{ needs.validate-secrets.result }}

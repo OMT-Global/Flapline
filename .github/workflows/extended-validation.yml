@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       app: ${{ steps.preset.outputs.app || steps.filter.outputs.app || 'false' }}
+      windows: ${{ steps.preset.outputs.windows || steps.filter.outputs.windows || 'false' }}
       ci: ${{ steps.preset.outputs.ci || steps.filter.outputs.ci || 'false' }}
       extended: ${{ steps.preset.outputs.extended || steps.filter.outputs.extended || 'false' }}
     steps:
@@ -42,6 +43,7 @@ jobs:
         run: |
           cat >>"$GITHUB_OUTPUT" <<'EOF'
           app=true
+          windows=true
           ci=true
           extended=true
           EOF
@@ -64,6 +66,9 @@ jobs:
               - 'docs/**'
               - 'SplitFlap/**'
               - 'SplitFlap.xcodeproj/**'
+              - 'Tests/**'
+            windows:
+              - 'Windows/**'
             ci:
               - 'project.bootstrap.yaml'
               - 'AGENTS.md'
@@ -84,7 +89,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: changes
-    if: needs.changes.outputs.app == 'true' || needs.changes.outputs.ci == 'true'
+    if: needs.changes.outputs.app == 'true' || needs.changes.outputs.windows == 'true' || needs.changes.outputs.ci == 'true'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -102,6 +107,35 @@ jobs:
 
       - name: Run extended validation
         run: bash scripts/ci/run-extended-validation.sh
+
+  windows-checks:
+    name: Windows Checks
+    needs: changes
+    if: needs.changes.outputs.windows == 'true' || needs.changes.outputs.ci == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Select the SDK required by the core tests
+        id: sdk
+        run: |
+          [xml]$project = Get-Content Windows/Flapline.Windows.Tests/Flapline.Windows.Tests.csproj -Raw
+          $target = $project.Project.PropertyGroup.TargetFramework
+          if ($target -notmatch '^net(8|10)\.0$') {
+            throw "Unexpected test framework $target"
+          }
+          "version=$($Matches[1]).0.x" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: ${{ steps.sdk.outputs.version }}
+      - name: Run core tests and verify both screen saver packages
+        run: ./scripts/ci/test-windows-packages.ps1
 
   macos-checks:
     name: macOS Checks
@@ -127,6 +161,7 @@ jobs:
       - fast-checks
       - extended-checks
       - macos-checks
+      - windows-checks
       - validate-secrets
     steps:
       - name: Check extended validation jobs
@@ -136,6 +171,7 @@ jobs:
             fast-checks=${{ needs.fast-checks.result }}
             extended-checks=${{ needs.extended-checks.result }}
             macos-checks=${{ needs.macos-checks.result }}
+            windows-checks=${{ needs.windows-checks.result }}
             validate-secrets=${{ needs.validate-secrets.result }}
         run: |
           failed=0
