@@ -10,7 +10,8 @@ trap 'rm -rf "$tmp_dir"' EXIT
 required_log="$tmp_dir/required.log"
 dry_run_log="$tmp_dir/dry-run.log"
 
-if RELEASE_VERSION=1.0.0 "$script" >"$required_log" 2>&1; then
+export RELEASE_BUILD=42
+if env -u APPLE_DEVELOPER_CERT_P12 RELEASE_VERSION=1.0.0 "$script" >"$required_log" 2>&1; then
   echo "notarized release script accepted missing credentials." >&2
   exit 1
 fi
@@ -34,4 +35,21 @@ env \
   APPLE_NOTARY_PRIVATE_KEY=dGVzdA== \
   "$script" >"$dry_run_log" 2>&1
 grep -q "dry run requested" "$dry_run_log"
+grep -Fq 'runs-on: macos-15' "$workflow"
+grep -Fq 'RELEASE_BUILD: ${{ github.run_number }}' "$workflow"
+version_script="$root_dir/scripts/ci/set-macos-release-version.sh"
+for pair in "v1.0.0 42" "1.0 42" "1.0.0 0" "1.0.0 bad"; do
+  if RELEASE_VERSION="${pair% *}" RELEASE_BUILD="${pair#* }" bash "$version_script" --check 2>/dev/null; then
+    echo "Accepted invalid release metadata $pair" >&2
+    exit 1
+  fi
+done
+if [[ "$(uname -s)" == Darwin ]]; then
+  plist="$tmp_dir/Info.plist"
+  cp "$root_dir/SplitFlap/Info.plist" "$plist"
+  RELEASE_VERSION=2.13.4 bash "$version_script" "$plist"
+  [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 2.13.4 ]]
+  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == 42 ]]
+  [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == app.flapline.screensaver ]]
+fi
 echo "Flapline notarization script tests passed."

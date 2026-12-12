@@ -16,7 +16,7 @@ permissions:
 jobs:
   sign-notarize-and-publish:
     name: Sign, notarize, and publish macOS saver
-    runs-on: macos-14
+    runs-on: macos-15
     environment: prod
     timeout-minutes: 45
     steps:
@@ -40,6 +40,7 @@ jobs:
         shell: bash
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.value }}
+          RELEASE_BUILD: ${{ github.run_number }}
           APPLE_DEVELOPER_CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
           APPLE_DEVELOPER_IDENTITY: ${{ secrets.APPLE_DEVELOPER_IDENTITY }}

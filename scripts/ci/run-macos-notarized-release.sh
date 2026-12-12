@@ -3,6 +3,9 @@ set -euo pipefail
 
 : "${RELEASE_VERSION:?Set RELEASE_VERSION to the release version without a v prefix.}"
 
+version_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/set-macos-release-version.sh"
+bash "$version_script" --check
+
 required_env=(
   APPLE_DEVELOPER_CERT_P12
   APPLE_CERT_PASSWORD
@@ -73,6 +76,7 @@ security list-keychains -d user -s "$keychain" "${existing_keychains[@]}"
 xcodebuild -project SplitFlap.xcodeproj -scheme SplitFlap -configuration Release -derivedDataPath "$build_dir" ONLY_ACTIVE_ARCH=NO build
 [[ -d "$saver_path" ]] || { echo "Missing $saver_path" >&2; exit 1; }
 cp -R "$saver_path" "$staging_dir"
+bash "$version_script" "$staging_dir/Contents/Info.plist"
 codesign --force --options runtime --timestamp --sign "$signing_identity" "$staging_dir/Contents/MacOS/$product_name"
 codesign --force --options runtime --timestamp --sign "$signing_identity" "$staging_dir"
 codesign --verify --deep --strict --verbose=2 "$staging_dir"
@@ -81,5 +85,5 @@ hdiutil create -volname "$product_name" -srcfolder dist/staging -ov -format UDZO
 xcrun notarytool submit "$dmg_path" --key "$notary_key_path" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_KEY_ISSUER" --wait
 xcrun stapler staple "$dmg_path"
 xcrun stapler validate "$dmg_path"
-shasum -a 256 "$dmg_path" >"${dmg_path}.sha256"
+(cd "$artifact_dir" && shasum -a 256 "${dmg_path##*/}" >"${dmg_path##*/}.sha256")
 echo "$dmg_path"
