@@ -9,6 +9,14 @@ if command -v xcodebuild >/dev/null 2>&1; then
     -derivedDataPath build \
     ONLY_ACTIVE_ARCH=NO \
     build
+
+  for suite in Tests/*.swift; do
+    echo "Running $suite"
+    binary="build/$(basename "$suite" .swift)"
+    swiftc -module-cache-path "$PWD/build/modules" SplitFlap/*.swift "$suite" \
+      -framework ScreenSaver -o "$binary"
+    "$binary"
+  done
 else
   echo "xcodebuild is unavailable on this runner; skipping the macOS build step."
   echo "Flapline must be validated on a macOS runner before release."
@@ -61,4 +69,5 @@ bash scripts/ci/check-action-pins.sh
 bash scripts/ci/test-action-pins.sh
 
 python3 scripts/ci/check-native-contract.py
-python3 scripts/ci/test-native-contract.py
+python3 -B scripts/ci/test-native-contract.py
+python3 -B scripts/ci/test-nightly-health.py
