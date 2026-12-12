@@ -1,8 +1,26 @@
 import AppKit
+import UniformTypeIdentifiers
 
-final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
+final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextFieldDelegate {
+    private var profiles: DisplayProfiles
+    private var selectedID: String?
+    private let screenPopup = NSPopUpButton()
+    private let useDefault = NSButton(checkboxWithTitle: "Use default", target: nil, action: nil)
+    private let tabs = NSTabView()
+    private let preview = NSView()
+    private var previewGrid: CharacterGrid?
+    private let problem = NSTextField(labelWithString: "")
+    private let use24Hour = NSButton(checkboxWithTitle: "24-hour clock", target: nil, action: nil)
+    private let showSeconds = NSButton(checkboxWithTitle: "Seconds", target: nil, action: nil)
+    private let leadingZero = NSButton(checkboxWithTitle: "Leading zero", target: nil, action: nil)
+    private let reduceMotion = NSButton(checkboxWithTitle: "Reduce motion", target: nil, action: nil)
+    private let dateStyle = NSPopUpButton()
+    private let zones = NSTextField()
+    private let foreground = NSColorWell()
+    private let background = NSColorWell()
+
     private var configuration: SplitFlapConfiguration
-    private let onSave: (SplitFlapConfiguration) -> Void
+    private let onSave: (DisplayProfiles) -> Void
 
     let window: NSWindow
     var onClose: (() -> Void)?
@@ -27,11 +45,12 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
     private let rowsValueLabel = NSTextField(labelWithString: "")
     private let themePopup = NSPopUpButton()
 
-    init(configuration: SplitFlapConfiguration, onSave: @escaping (SplitFlapConfiguration) -> Void) {
-        self.configuration = configuration
+    init(profiles: DisplayProfiles, onSave: @escaping (DisplayProfiles) -> Void) {
+        self.profiles = profiles
+        self.configuration = profiles.standard
         self.onSave = onSave
         self.window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 700),
+            contentRect: NSRect(x: 0, y: 0, width: 610, height: 670),
             styleMask: [.titled],
             backing: .buffered,
             defer: false
@@ -58,7 +77,7 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 11
+        stack.spacing = 9
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
 
@@ -96,22 +115,78 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
             $0.widthAnchor.constraint(equalToConstant: 300).isActive = true
         }
 
+        screenPopup.addItem(withTitle: "Default for all displays")
+        for (index, screen) in NSScreen.screens.enumerated() {
+            guard let id = screen.layoutIdentifier else { continue }
+            screenPopup.addItem(withTitle: "\(index + 1). \(screen.localizedName)")
+            screenPopup.lastItem?.representedObject = id
+        }
+        screenPopup.target = self
+        screenPopup.action = #selector(changeScreen)
+        screenPopup.widthAnchor.constraint(equalToConstant: 270).isActive = true
+        useDefault.target = self
+        useDefault.action = #selector(toggleDefault)
+        stack.addArrangedSubview(row(label: "Layout for", control: NSStackView(views: [screenPopup, useDefault])))
+        preview.wantsLayer = true
+        preview.widthAnchor.constraint(equalToConstant: 560).isActive = true
+        preview.heightAnchor.constraint(equalToConstant: 154).isActive = true
+        stack.addArrangedSubview(preview)
         stack.addArrangedSubview(row(label: "Display", control: modePopup))
-        stack.addArrangedSubview(row(label: "Message source", control: messageSourcePopup))
-        stack.addArrangedSubview(labeledBlock(label: "Messages", control: scrollView))
-        stack.addArrangedSubview(row(label: "Custom URL", control: customURLField))
+
         feedStatus.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         feedStatus.isHidden = true
-        stack.addArrangedSubview(feedStatus)
-        stack.addArrangedSubview(sliderRow(label: "Refresh", slider: refreshSlider, valueLabel: refreshValueLabel))
-        stack.addArrangedSubview(row(label: "Message order", control: orderPopup))
-        stack.addArrangedSubview(sliderRow(label: "Message hold", slider: holdSlider, valueLabel: holdValueLabel))
-        stack.addArrangedSubview(sliderRow(label: "Idle interval", slider: waveSlider, valueLabel: waveValueLabel))
-        stack.addArrangedSubview(row(label: "Random alphabet", control: randomAlphabetPopup))
-        stack.addArrangedSubview(idleShuffleButton)
-        stack.addArrangedSubview(sliderRow(label: "Idle density", slider: idleDensitySlider, valueLabel: idleDensityValueLabel))
-        stack.addArrangedSubview(sliderRow(label: "Board rows", slider: rowsSlider, valueLabel: rowsValueLabel))
-        stack.addArrangedSubview(row(label: "Theme", control: themePopup))
+        feedStatus.lineBreakMode = .byTruncatingTail
+        feedStatus.widthAnchor.constraint(equalToConstant: 510).isActive = true
+        dateStyle.addItems(withTitles: ["Automatic", "Date", "Weekday", "Weekday and date"])
+        zones.widthAnchor.constraint(equalToConstant: 370).isActive = true
+        zones.delegate = self
+        messageTextView.delegate = self
+        messageTextView.isRichText = false
+        customURLField.delegate = self
+        for control in [modePopup, messageSourcePopup, orderPopup, randomAlphabetPopup, themePopup,
+                        idleShuffleButton, use24Hour, showSeconds, leadingZero, reduceMotion, dateStyle,
+                        foreground, background] as [NSControl] {
+            control.target = self
+            control.action = #selector(refreshPreview)
+        }
+
+        tab("Messages", controls: [
+            row(label: "Message source", control: messageSourcePopup),
+            labeledBlock(label: "Messages", control: scrollView),
+            row(label: "Custom URL", control: customURLField),
+            sliderRow(label: "Refresh", slider: refreshSlider, valueLabel: refreshValueLabel),
+            row(label: "Message order", control: orderPopup), feedStatus
+        ])
+        tab("Clock & Date", controls: [
+            row(label: "Time", control: NSStackView(views: [use24Hour, showSeconds, leadingZero])),
+            row(label: "Calendar", control: dateStyle),
+            row(label: "World clocks", control: zones),
+            NSTextField(labelWithString: "Enter up to eight time zones separated by commas."),
+            NSTextField(labelWithString: "For example, America/Chicago, Europe/Paris, Asia/Tokyo.")
+        ])
+        tab("Appearance", controls: [
+            sliderRow(label: "Board rows", slider: rowsSlider, valueLabel: rowsValueLabel),
+            row(label: "Theme", control: themePopup),
+            row(label: "Custom colors", control: NSStackView(views: [
+                NSTextField(labelWithString: "Text"), foreground,
+                NSTextField(labelWithString: "Background"), background
+            ])),
+            row(label: "Random alphabet", control: randomAlphabetPopup),
+            reduceMotion,
+            NSTextField(labelWithString: "The macOS Reduce motion setting always takes precedence.")
+        ])
+        tab("Timing", controls: [
+            sliderRow(label: "Message hold", slider: holdSlider, valueLabel: holdValueLabel),
+            sliderRow(label: "Idle interval", slider: waveSlider, valueLabel: waveValueLabel),
+            idleShuffleButton,
+            sliderRow(label: "Idle density", slider: idleDensitySlider, valueLabel: idleDensityValueLabel)
+        ])
+        tabs.widthAnchor.constraint(equalToConstant: 560).isActive = true
+        tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: 340).isActive = true
+        stack.addArrangedSubview(tabs)
+        problem.textColor = .systemRed
+        problem.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        stack.addArrangedSubview(problem)
 
         let buttons = NSStackView()
         buttons.orientation = .horizontal
@@ -124,10 +199,13 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel(_:)))
         let save = NSButton(title: "Save", target: self, action: #selector(save(_:)))
         save.keyEquivalent = "\r"
+        cancel.keyEquivalent = "\u{1b}"
+        buttons.addArrangedSubview(NSButton(title: "Import…", target: self, action: #selector(importLayout)))
+        buttons.addArrangedSubview(NSButton(title: "Export…", target: self, action: #selector(exportLayout)))
         buttons.addArrangedSubview(spacer)
         buttons.addArrangedSubview(cancel)
         buttons.addArrangedSubview(save)
-        spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
+        buttons.widthAnchor.constraint(equalToConstant: 560).isActive = true
         stack.addArrangedSubview(buttons)
 
         NSLayoutConstraint.activate([
@@ -138,7 +216,34 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
         ])
     }
 
+    private func tab(_ title: String, controls: [NSView]) {
+        let item = NSTabViewItem(identifier: title)
+        item.label = title
+        let content = NSView()
+        let form = NSStackView(views: controls)
+        form.orientation = .vertical
+        form.alignment = .leading
+        form.spacing = 9
+        form.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(form)
+        NSLayoutConstraint.activate([
+            form.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            form.topAnchor.constraint(equalTo: content.topAnchor, constant: 12)
+        ])
+        item.view = content
+        tabs.addTabViewItem(item)
+    }
+
     private func loadConfiguration() {
+        useDefault.isHidden = selectedID == nil
+        use24Hour.state = configuration.layout.use24Hour ? .on : .off
+        showSeconds.state = configuration.layout.showSeconds ? .on : .off
+        leadingZero.state = configuration.layout.leadingZero ? .on : .off
+        reduceMotion.state = configuration.layout.reducedMotion ? .on : .off
+        dateStyle.selectItem(at: DateStyle.allCases.firstIndex { $0 == configuration.layout.dateStyle }.map { $0 + 1 } ?? 0)
+        zones.stringValue = configuration.layout.zones.joined(separator: ", ")
+        foreground.color = BoardLayout.color(configuration.layout.foreground) ?? .yellow
+        background.color = BoardLayout.color(configuration.layout.background) ?? .black
         modePopup.selectItem(at: SplitFlapDisplayMode.allCases.firstIndex(of: configuration.displayMode) ?? 0)
         messageSourcePopup.selectItem(at: SplitFlapMessageSource.allCases.firstIndex(of: configuration.messageSource) ?? 0)
         messageTextView.string = configuration.messageText
@@ -152,7 +257,8 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
         idleDensitySlider.doubleValue = configuration.idleDensity
         rowsSlider.integerValue = configuration.targetRows
         themePopup.selectItem(at: SplitFlapTheme.allCases.firstIndex(of: configuration.theme) ?? 0)
-        updateValueLabels()
+        redrawPreview()
+        useDefault.state = selectedID.flatMap { profiles.overrides[$0] } == nil ? .on : .off
     }
 
     private func row(label: String, control: NSView) -> NSView {
@@ -184,7 +290,7 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
     }
 
     @objc private func sliderChanged(_ sender: NSSlider) {
-        updateValueLabels()
+        refreshPreview()
     }
 
     private func updateValueLabels() {
@@ -195,7 +301,18 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
         rowsValueLabel.stringValue = "\(rowsSlider.integerValue)"
     }
 
-    @objc private func save(_ sender: Any?) {
+    private func readConfiguration() -> SplitFlapConfiguration {
+        var configuration = configuration
+        configuration.layout.use24Hour = use24Hour.state == .on
+        configuration.layout.showSeconds = showSeconds.state == .on
+        configuration.layout.leadingZero = leadingZero.state == .on
+        configuration.layout.reducedMotion = reduceMotion.state == .on
+        configuration.layout.dateStyle = DateStyle.allCases[safe: dateStyle.indexOfSelectedItem - 1]
+        configuration.layout.foreground = BoardLayout.hex(foreground.color)
+        configuration.layout.background = BoardLayout.hex(background.color)
+        configuration.layout.zones = zones.stringValue.components(separatedBy: ",").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         configuration.displayMode = SplitFlapDisplayMode.allCases[safe: modePopup.indexOfSelectedItem] ?? .messages
         configuration.messageSource = SplitFlapMessageSource.allCases[safe: messageSourcePopup.indexOfSelectedItem] ?? .manual
         configuration.messageText = messageTextView.string
@@ -210,13 +327,122 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate {
         configuration.targetRows = rowsSlider.integerValue
         configuration.theme = SplitFlapTheme.allCases[safe: themePopup.indexOfSelectedItem] ?? .classic
 
-        if configuration.displayMode == .messages, configuration.messageSource == .customURL,
-           SplitFlapMessageFeedLoader.feedURL(for: configuration) == nil {
-            showFeedStatus(SplitFlapMessageFeedLoader.FeedError.invalidURL.advice)
-            window.makeFirstResponder(customURLField)
+        return configuration
+    }
+
+    func textDidChange(_ notification: Notification) { refreshPreview() }
+    func controlTextDidChange(_ notification: Notification) { refreshPreview() }
+
+    @objc private func refreshPreview() {
+        if selectedID != nil { useDefault.state = .off }
+        redrawPreview()
+    }
+
+    private func redrawPreview() {
+        problem.stringValue = ""
+        updateValueLabels()
+        let draft = readConfiguration()
+        foreground.isEnabled = draft.theme == .custom
+        background.isEnabled = draft.theme == .custom
+        // Use the actual grid at full density, scaled down without ever starting a feed or clock.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let size = CGRect(x: 0, y: 0, width: 822, height: 462)
+        preview.layer?.backgroundColor = draft.palette.screenBg
+        if previewGrid == nil {
+            previewGrid = CharacterGrid(bounds: size, isPreview: false, scale: 1, configuration: draft)
+            if let grid = previewGrid {
+                grid.containerLayer.anchorPoint = .zero
+                preview.layer?.addSublayer(grid.containerLayer)
+            }
+        }
+        guard let grid = previewGrid else { return }
+        grid.containerLayer.setAffineTransform(.identity)
+        grid.rebuild(bounds: size, isPreview: false, scale: 1, configuration: draft)
+        grid.containerLayer.position = CGPoint(x: 143, y: 0)
+        grid.containerLayer.setAffineTransform(CGAffineTransform(scaleX: 1/3, y: 1/3))
+        let clock = DisplayClock(grid: grid, configuration: draft, isPreview: false)
+        clock.showImmediateFrame()
+    }
+
+    private func validDraft() -> SplitFlapConfiguration? {
+        let draft = readConfiguration()
+        if draft.displayMode == .world && !BoardLayout.validZones(draft.layout.zones) {
+            problem.stringValue = "Choose one to eight valid time zones in Clock & Date."
+            return nil
+        }
+        if draft.displayMode == .messages, draft.messageSource == .customURL,
+           SplitFlapMessageFeedLoader.feedURL(for: draft) == nil {
+            problem.stringValue = SplitFlapMessageFeedLoader.FeedError.invalidURL.advice
+            return nil
+        }
+        return draft
+    }
+
+    private func stageDraft() -> Bool {
+        guard let draft = validDraft() else { return false }
+        if let id = selectedID {
+            profiles.overrides[id] = useDefault.state == .on ? nil : draft
+        } else {
+            profiles.standard = draft
+        }
+        return true
+    }
+
+    @objc private func changeScreen() {
+        guard stageDraft() else {
+            screenPopup.selectItem(at: screenPopup.itemArray.firstIndex {
+                ($0.representedObject as? String) == selectedID
+            } ?? 0)
             return
         }
-        onSave(configuration)
+        selectedID = screenPopup.selectedItem?.representedObject as? String
+        configuration = profiles.resolved(for: selectedID)
+        loadConfiguration()
+    }
+
+    @objc private func toggleDefault() {
+        guard let id = selectedID, useDefault.state == .on else { return }
+        profiles.overrides[id] = nil
+        configuration = profiles.standard
+        loadConfiguration()
+    }
+
+    @objc private func importLayout() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self, result == .OK, let url = panel.url else { return }
+            do {
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                let bytes = try file.read(upToCount: PortableLayout.byteLimit + 1) ?? Data()
+                self.configuration = try PortableLayout.decode(bytes)
+                self.loadConfiguration()
+                self.useDefault.state = .off
+            } catch {
+                self.problem.stringValue = "Choose a valid Flapline v1 JSON layout under 1 MB."
+            }
+        }
+    }
+
+    @objc private func exportLayout() {
+        guard let draft = validDraft() else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "Flapline.json"
+        panel.message = "Shares layout settings and typed messages. Excludes feeds and display IDs."
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard result == .OK, let url = panel.url else { return }
+            do { try PortableLayout(draft).encoded().write(to: url, options: .atomic) }
+            catch { self?.problem.stringValue = "Could not export. Check file access and message size (64 KiB)." }
+        }
+    }
+
+    @objc private func save(_ sender: Any?) {
+        guard stageDraft() else { return }
+        onSave(profiles)
         closeSheet()
     }
 

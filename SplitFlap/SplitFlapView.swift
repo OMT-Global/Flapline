@@ -17,6 +17,9 @@ final class SplitFlapView: ScreenSaverView {
     private var isClockRunning = false
     private var isPreviewInstance = false
     private var configuration = SplitFlapConfigurationStore.load()
+    private var motionObserver: NSObjectProtocol?
+    private var profilesObserver: NSObjectProtocol?
+    private static let profilesChanged = Notification.Name("app.flapline.profilesChanged")
     private var configureSheetController: SplitFlapConfigureSheetController?
     private let messageFeedLoader = SplitFlapMessageFeedLoader()
     private var messageFeedRefreshTimer: Timer?
@@ -38,17 +41,24 @@ final class SplitFlapView: ScreenSaverView {
 
     private func setup(isPreview: Bool) {
         isPreviewInstance = isPreview
-        configuration = SplitFlapConfigurationStore.load()
+        configuration = effectiveConfiguration()
+        motionObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in self?.reloadConfiguration() }
+        profilesObserver = NotificationCenter.default.addObserver(
+            forName: Self.profilesChanged, object: nil, queue: .main
+        ) { [weak self] _ in self?.reloadConfiguration() }
 
         // CALayer-backed view is required for all CAAnimation to work.
         wantsLayer = true
 
         rootLayer = CALayer()
         rootLayer.frame = bounds
-        rootLayer.backgroundColor = configuration.theme.palette.screenBg
+        rootLayer.backgroundColor = configuration.palette.screenBg
         layer = rootLayer
 
-        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
 
         let g = CharacterGrid(
             bounds: bounds,
@@ -68,6 +78,8 @@ final class SplitFlapView: ScreenSaverView {
     }
 
     deinit {
+        if let motionObserver { NSWorkspace.shared.notificationCenter.removeObserver(motionObserver) }
+        if let profilesObserver { NotificationCenter.default.removeObserver(profilesObserver) }
         removeWindowObservers()
         stopMessageFeedRefresh()
         clock?.stop()
@@ -96,7 +108,7 @@ final class SplitFlapView: ScreenSaverView {
 
     override func resize(withOldSuperviewSize oldSize: NSSize) {
         super.resize(withOldSuperviewSize: oldSize)
-        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         rootLayer.frame = bounds
         grid?.rebuild(
             bounds: bounds,
@@ -111,6 +123,7 @@ final class SplitFlapView: ScreenSaverView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         observeCurrentWindow()
+        if window != nil { reloadConfiguration() }
         updateClockForVisibility()
         DispatchQueue.main.async { [weak self] in
             self?.updateClockForVisibility()
@@ -137,12 +150,9 @@ final class SplitFlapView: ScreenSaverView {
             return controller.window
         }
 
-        let controller = SplitFlapConfigureSheetController(configuration: configuration) { [weak self] updated in
-            if let self {
-                self.applyConfiguration(updated)
-            } else {
-                SplitFlapConfigurationStore.save(updated)
-            }
+        let controller = SplitFlapConfigureSheetController(profiles: SplitFlapConfigurationStore.profiles()) { profiles in
+            SplitFlapConfigurationStore.saveProfiles(profiles)
+            NotificationCenter.default.post(name: Self.profilesChanged, object: nil)
         }
         controller.onClose = {
             Self.activeConfigureSheetController = nil
@@ -153,13 +163,24 @@ final class SplitFlapView: ScreenSaverView {
         return controller.window
     }
 
-    private func applyConfiguration(_ updated: SplitFlapConfiguration) {
-        feedStatus = ""
-        configuration = updated
-        SplitFlapConfigurationStore.save(updated)
-        rootLayer.backgroundColor = updated.theme.palette.screenBg
+    private func effectiveConfiguration() -> SplitFlapConfiguration {
+        let identifier = isPreviewInstance ? nil : window?.screen?.layoutIdentifier
+        var result = SplitFlapConfigurationStore.profiles().resolved(for: identifier)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            result.layout.reducedMotion = true
+        }
+        return result
+    }
 
-        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+    private func reloadConfiguration() {
+        guard rootLayer != nil else { return }
+        stopClock()
+        feedStatus = ""
+        let updated = effectiveConfiguration()
+        configuration = updated
+        rootLayer.backgroundColor = updated.palette.screenBg
+
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         grid?.rebuild(
             bounds: bounds,
             isPreview: isPreviewInstance,
@@ -192,6 +213,11 @@ final class SplitFlapView: ScreenSaverView {
             ) { [weak self] _ in
                 self?.updateClockForVisibility()
             }
+        }
+        for name in [NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification] {
+            windowObservers.append(center.addObserver(forName: name, object: window, queue: .main) {
+                [weak self] _ in self?.reloadConfiguration()
+            })
         }
     }
 

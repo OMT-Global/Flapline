@@ -2,11 +2,11 @@ import AppKit
 import Foundation
 import ScreenSaver
 
-enum SplitFlapDisplayMode: String, CaseIterable {
+enum SplitFlapDisplayMode: String, CaseIterable, Codable {
     case random
     case messages
     case clock
-    case date
+    case date, combined, world
 
     var title: String {
         switch self {
@@ -14,11 +14,13 @@ enum SplitFlapDisplayMode: String, CaseIterable {
         case .messages: return "Messages"
         case .clock: return "Clock"
         case .date: return "Date"
+        case .combined: return "Clock & Date"
+        case .world: return "World Clocks"
         }
     }
 }
 
-enum SplitFlapMessageOrder: String, CaseIterable {
+enum SplitFlapMessageOrder: String, CaseIterable, Codable {
     case sequential
     case random
 
@@ -30,7 +32,7 @@ enum SplitFlapMessageOrder: String, CaseIterable {
     }
 }
 
-enum SplitFlapMessageSource: String, CaseIterable {
+enum SplitFlapMessageSource: String, CaseIterable, Codable {
     case manual
     case quoteFeed
     case customURL
@@ -44,7 +46,7 @@ enum SplitFlapMessageSource: String, CaseIterable {
     }
 }
 
-enum SplitFlapRandomAlphabet: String, CaseIterable {
+enum SplitFlapRandomAlphabet: String, CaseIterable, Codable {
     case classic
     case latinExtended
     case cyrillic
@@ -116,22 +118,23 @@ struct SplitFlapPalette {
     let screenBg: CGColor
 }
 
-enum SplitFlapTheme: String, CaseIterable {
+enum SplitFlapTheme: String, CaseIterable, Codable {
     case classic
     case terminal
-    case monochrome
+    case monochrome, custom
 
     var title: String {
         switch self {
         case .classic: return "Classic Amber"
         case .terminal: return "Terminal Green"
         case .monochrome: return "Monochrome"
+        case .custom: return "Custom"
         }
     }
 
     var palette: SplitFlapPalette {
         switch self {
-        case .classic:
+        case .classic, .custom:
             return SplitFlapPalette(
                 identifier: rawValue,
                 panelBackground: CGColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1.0),
@@ -159,7 +162,7 @@ enum SplitFlapTheme: String, CaseIterable {
     }
 }
 
-struct SplitFlapConfiguration {
+struct SplitFlapConfiguration: Codable {
     var displayMode: SplitFlapDisplayMode = .messages
     var messageSource: SplitFlapMessageSource = .manual {
         didSet { if oldValue != messageSource { fetchedMessageText = "" } }
@@ -178,6 +181,19 @@ struct SplitFlapConfiguration {
     var idleDensity: Double = 0.04
     var targetRows: Int = 9
     var theme: SplitFlapTheme = .classic
+
+    var layout = BoardLayout()
+
+    var palette: SplitFlapPalette {
+        guard theme == .custom, let fg = BoardLayout.color(layout.foreground),
+              let bg = BoardLayout.color(layout.background) else { return theme.palette }
+        return SplitFlapPalette(
+            identifier: "custom-\(layout.foreground)-\(layout.background)",
+            panelBackground: bg.cgColor, character: fg.cgColor,
+            divider: NSColor.black.cgColor,
+            screenBg: bg.blended(withFraction: 0.4, of: .black)?.cgColor ?? bg.cgColor
+        )
+    }
 
     var messages: [String] {
         let sourceText: String
@@ -245,6 +261,22 @@ enum SplitFlapConfigurationStore {
         ScreenSaverDefaults(forModuleWithName: moduleName) ?? .standard
     }
 
+    static func profiles() -> DisplayProfiles {
+        let overrides = defaults.data(forKey: "screenOverrides")
+            .flatMap { try? JSONDecoder().decode([String: SplitFlapConfiguration].self, from: $0) } ?? [:]
+        return DisplayProfiles(standard: load(), overrides: overrides)
+    }
+
+    static func saveProfiles(_ profiles: DisplayProfiles) {
+        let local = profiles.overrides.mapValues { original in
+            var config = original
+            config.fetchedMessageText = ""
+            return config
+        }
+        defaults.set(try? JSONEncoder().encode(local), forKey: "screenOverrides")
+        save(profiles.standard)
+    }
+
     static func load() -> SplitFlapConfiguration {
         let fallback = SplitFlapConfiguration()
         let defaults = defaults
@@ -278,7 +310,9 @@ enum SplitFlapConfigurationStore {
             idleShuffleEnabled: defaults.object(forKey: Key.idleShuffleEnabled) as? Bool ?? fallback.idleShuffleEnabled,
             idleDensity: bounded(defaults.double(forKey: Key.idleDensity), min: 0, max: 0.2, fallback: fallback.idleDensity),
             targetRows: min(max(defaults.integer(forKey: Key.targetRows), 4), 24),
-            theme: SplitFlapTheme(rawValue: defaults.string(forKey: Key.theme) ?? "") ?? fallback.theme
+            theme: SplitFlapTheme(rawValue: defaults.string(forKey: Key.theme) ?? "") ?? fallback.theme,
+            layout: defaults.data(forKey: "boardLayout")
+                .flatMap { try? JSONDecoder().decode(BoardLayout.self, from: $0) } ?? BoardLayout()
         )
     }
 
@@ -296,6 +330,7 @@ enum SplitFlapConfigurationStore {
         defaults.set(configuration.idleShuffleEnabled, forKey: Key.idleShuffleEnabled)
         defaults.set(configuration.idleDensity, forKey: Key.idleDensity)
         defaults.set(configuration.targetRows, forKey: Key.targetRows)
+        defaults.set(try? JSONEncoder().encode(configuration.layout), forKey: "boardLayout")
         defaults.set(configuration.theme.rawValue, forKey: Key.theme)
         defaults.synchronize()
     }
@@ -571,10 +606,9 @@ final class SplitFlapContentProvider {
             return randomTargets(rows: rows, cols: cols)
         case .messages:
             return textTargets(messagePage(advance: advanceMessages, rows: rows, cols: cols), rows: rows, cols: cols)
-        case .clock:
-            return textTargets([Self.clockFormatter.string(from: now())], rows: rows, cols: cols)
-        case .date:
-            return textTargets([Self.dateFormatter.string(from: now())], rows: rows, cols: cols)
+        case .clock, .date, .combined, .world:
+            let lines = configuration.layout.lines(for: configuration.displayMode, at: now(), rows: rows, columns: cols)
+            return textTargets(lines, rows: rows, cols: cols)
         }
     }
 
@@ -689,19 +723,9 @@ final class SplitFlapContentProvider {
     }
 
     private func textInset(rows: Int, cols: Int) -> Int {
-        rows > 2 && cols > 2 ? 1 : 0
+        switch configuration.displayMode {
+        case .messages, .random: return rows > 2 && cols > 2 ? 1 : 0
+        default: return 0
+        }
     }
-
-    private static let clockFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
-    }()
-
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter
-    }()
 }

@@ -17,16 +17,17 @@ struct DisplaySchedule: Equatable {
     static func afterFrame(_ configuration: SplitFlapConfiguration,
                            wallTime: Date, elapsed: CFTimeInterval) -> Self {
         switch configuration.displayMode {
-        case .clock:
+        case .clock, .combined, .world:
+            let interval = configuration.layout.showSeconds ? 1.0 : (configuration.displayMode == .world ? 10.0 : 60.0)
             let seconds = wallTime.timeIntervalSinceReferenceDate
-            return Self(delay: floor(seconds) + 1 - seconds, action: .refreshTime)
+            return Self(delay: (floor(seconds / interval) + 1) * interval - seconds, action: .refreshTime)
         case .date:
             let midnight = Calendar.autoupdatingCurrent.dateInterval(of: .day, for: wallTime)?.end
             return Self(delay: midnight?.timeIntervalSince(wallTime) ?? 60, action: .refreshTime)
         case .messages, .random:
             let hold = configuration.messageHoldSeconds
             let interval = configuration.waveIntervalSeconds
-            guard configuration.idleShuffleEnabled, configuration.idleDensity > 0 else {
+            guard !configuration.layout.reducedMotion, configuration.idleShuffleEnabled, configuration.idleDensity > 0 else {
                 return Self(delay: hold + interval, action: .wave)
             }
             return Self(delay: hold, action: .drift(until: elapsed + hold + interval))
@@ -119,6 +120,10 @@ final class DisplayClock: NSObject {
             guard let self, self.isRunning, self.isCurrentGeneration(generation),
                   let grid = self.grid else { return }
             self.ticker = nil
+            if self.configuration.layout.reducedMotion {
+                self.showImmediateFrame(advanceMessages: true)
+                return
+            }
             switch next.action {
             case .refreshTime:
                 self.startWave(grid: grid, direct: true)
