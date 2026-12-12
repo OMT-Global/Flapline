@@ -20,6 +20,9 @@ final class SplitFlapView: ScreenSaverView {
     private var configureSheetController: SplitFlapConfigureSheetController?
     private let messageFeedLoader = SplitFlapMessageFeedLoader()
     private var messageFeedRefreshTimer: Timer?
+    private var feedStatus = "" {
+        didSet { configureSheetController?.showFeedStatus(feedStatus) }
+    }
 
     // MARK: - Init
 
@@ -144,12 +147,14 @@ final class SplitFlapView: ScreenSaverView {
         controller.onClose = {
             Self.activeConfigureSheetController = nil
         }
+        controller.showFeedStatus(feedStatus)
         configureSheetController = controller
         Self.activeConfigureSheetController = controller
         return controller.window
     }
 
     private func applyConfiguration(_ updated: SplitFlapConfiguration) {
+        feedStatus = ""
         configuration = updated
         SplitFlapConfigurationStore.save(updated)
         rootLayer.backgroundColor = updated.theme.palette.screenBg
@@ -233,7 +238,9 @@ final class SplitFlapView: ScreenSaverView {
             return
         }
 
-        messageFeedLoader.load(configuration: configuration) { [weak self] messages in
+        messageFeedLoader.load(configuration: configuration, status: { [weak self] feedback in
+            self?.feedStatus = feedback
+        }) { [weak self] messages in
             self?.applyFetchedMessages(messages)
         }
         scheduleMessageFeedRefresh()
@@ -257,7 +264,9 @@ final class SplitFlapView: ScreenSaverView {
 
     private func applyFetchedMessages(_ messages: [String]) {
         guard isClockRunning, !messages.isEmpty else { return }
-        configuration.fetchedMessageText = messages.joined(separator: "\n")
+        let text = messages.joined(separator: "\n")
+        guard configuration.fetchedMessageText != text else { return }
+        configuration.fetchedMessageText = text
         clock?.update(configuration: configuration)
         clock?.showImmediateFrame()
     }
