@@ -25,6 +25,12 @@ small affection for mechanical things that do one job beautifully.
   you choose. These optional requests reveal your IP address to the provider.
   The Mac caches feed messages and the source URL locally. Avoid private or
   credential-bearing URLs.
+  In builds with the optional Weather source, selecting it sends manually
+  entered coordinates rounded to two decimal places to Open-Meteo. The
+  provider also receives your IP address. The free service is for
+  [non-commercial use](https://open-meteo.com/en/terms).
+  [Open-Meteo](https://open-meteo.com/) data is rounded, converted to
+  Fahrenheit and summarized under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Install from source
 

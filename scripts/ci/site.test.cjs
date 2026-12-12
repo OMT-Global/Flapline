@@ -21,6 +21,8 @@ test("offer both build guides and include the native screenshot before release",
   const html = asset("index.html").toString();
   assert.match(html, /Flapline#macos"/);
   assert.match(html, /Flapline\/blob\/main\/Windows\/README.md"/);
+  assert.match(html, /rounded coordinates and your IP address/);
+  assert.match(html, /https:\/\/open-meteo\.com\/en\/terms/);
   assert.doesNotMatch(html, /releases\/latest/);
   assert.match(html, /src="board.png"/);
   assert.equal(asset("board.png").toString("ascii", 1, 4), "PNG");
