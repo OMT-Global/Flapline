@@ -1,6 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Media;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -24,6 +29,11 @@ internal sealed class SplitFlapBoard : FrameworkElement
     private readonly BoardClock clock;
     private readonly MessagePager pager = new();
     private bool started;
+    private readonly bool preview;
+    private CancellationTokenSource? refresh;
+    private string[]? externalMessages;
+    private SoundPlayer? click;
+    private static readonly FlipClick ClickGate = new();
     private int rows;
     private int columns;
     private double panelWidth;
@@ -32,8 +42,9 @@ internal sealed class SplitFlapBoard : FrameworkElement
     private double originY;
     private double pixelsPerDip = 1;
 
-    internal SplitFlapBoard(FlaplineSettings settings)
+    internal SplitFlapBoard(FlaplineSettings settings, bool preview = true)
     {
+        this.preview = preview;
         this.settings = settings;
         this.settings.Normalize();
         schedule = new BoardSchedule(settings);
@@ -68,11 +79,50 @@ internal sealed class SplitFlapBoard : FrameworkElement
         SystemParameters.StaticPropertyChanged += SystemPreferenceChanged;
         schedule.SystemReducedMotion = !SystemParameters.ClientAreaAnimation;
         RebuildGrid();
+        if (MessageSources.RefreshPeriod(settings, preview) is { } period)
+        {
+            refresh = new CancellationTokenSource();
+            _ = RefreshMessages(period, refresh.Token);
+        }
+        if (FlipClick.Enabled(settings, preview))
+            click = new SoundPlayer(new MemoryStream(FlipClick.Wave(settings.SoundVolume)));
+    }
+
+    // A single loop per active board survives resizes and system preference changes.
+    // All data, including fallback to manual text, is applied on the UI dispatcher.
+    private async Task RefreshMessages(TimeSpan period, CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var next = await MessageSources.RefreshAsync(settings, token);
+                if (token.IsCancellationRequested) return;
+                if (!(next ?? []).SequenceEqual(externalMessages ?? []))
+                {
+                    externalMessages = next;
+                    RebuildGrid();
+                }
+                await Task.Delay(period, token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     internal void Stop()
     {
         started = false;
+        refresh?.Cancel();
+        refresh?.Dispose();
+        refresh = null;
+        externalMessages = null;
+        if (click != null)
+        {
+            click.Stop();
+            click.Stream?.Dispose();
+            click.Dispose();
+            click = null;
+        }
         SystemParameters.StaticPropertyChanged -= SystemPreferenceChanged;
         scheduler.Stop();
         animationTimer.Stop();
@@ -210,7 +260,8 @@ internal sealed class SplitFlapBoard : FrameworkElement
             case FlaplineDisplayMode.World:
                 return FlaplineCore.TextTargets(clock.Lines(now, Math.Max(1, columns - 2)), rows, columns);
             default:
-                return pager.Targets(settings.Messages, rows, columns, advanceMessage);
+                var messages = MessageSources.Active(externalMessages ?? settings.Messages, now);
+                return pager.Targets(messages, rows, columns, advanceMessage);
         }
     }
 
@@ -272,6 +323,22 @@ internal sealed class SplitFlapBoard : FrameworkElement
         if (!animationTimer.IsEnabled && HasTransitions())
         {
             animationTimer.Start();
+            // The dispatcher is shared by all screens. One click per batch
+            // avoids layering hundreds of simultaneous flap sounds.
+            if (click != null && ClickGate.TryPlay(Environment.TickCount64))
+            {
+                try
+                {
+                    click.Stream!.Position = 0;
+                    click.Play();
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or IOException)
+                {
+                    click.Stream?.Dispose();
+                    click.Dispose();
+                    click = null;
+                }
+            }
         }
     }
 

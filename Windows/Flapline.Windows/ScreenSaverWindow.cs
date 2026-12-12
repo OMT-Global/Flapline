@@ -24,7 +24,7 @@ internal sealed class ScreenSaverWindow : Window
         | NativeMethods.WsMaximizeBox;
 
     internal ScreenSaverWindow(FlaplineSettings settings, nint previewParent)
-        : this(settings)
+        : this(settings, preview: true)
     {
         this.previewParent = previewParent;
         Topmost = false;
@@ -32,12 +32,12 @@ internal sealed class ScreenSaverWindow : Window
     }
 
     internal ScreenSaverWindow(FlaplineSettings settings, Rectangle screenBounds)
-        : this(settings)
+        : this(settings, preview: false)
     {
         this.screenBounds = screenBounds;
     }
 
-    private ScreenSaverWindow(FlaplineSettings settings)
+    private ScreenSaverWindow(FlaplineSettings settings, bool preview)
     {
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -45,7 +45,7 @@ internal sealed class ScreenSaverWindow : Window
         ShowActivated = true;
         Topmost = true;
         Background = System.Windows.Media.Brushes.Black;
-        board = new SplitFlapBoard(settings);
+        board = new SplitFlapBoard(settings, preview);
         Content = board;
 
         SourceInitialized += HandleSourceInitialized;
