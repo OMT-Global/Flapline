@@ -1,10 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -24,6 +23,17 @@ internal sealed class SettingsWindow : Window
     private readonly ComboBox source = new() { ItemsSource = Enum.GetValues<MessageSource>() };
     private readonly TextBox messageFile = new() { IsReadOnly = true };
     private readonly TextBox coordinates = new();
+    private readonly TextBox rssUrl = new();
+    private readonly ComboBox units = new() { ItemsSource = new[] { "Both", "Celsius", "Fahrenheit" } };
+    private readonly TextBox playlist = Lines(72);
+    private readonly TextBox eventName = new();
+    private readonly TextBox eventTime = new();
+    private readonly TextBox departures = Lines(72);
+    private readonly CheckBox night = new() { Content = "Dim the board and mute clicks at night" };
+    private readonly TextBox nightStart = new();
+    private readonly TextBox nightEnd = new();
+    private readonly CheckBox protection = new() { Content = "Screen protection (vary board position and brightness)" };
+    private readonly ComboBox speed = new() { ItemsSource = new[] { "Mechanical", "Rapid", "Instant" } };
     private readonly CheckBox sound = new() { Content = "Play flip clicks in full-screen mode" };
     private readonly Slider volume = Slider(0, 100);
     private readonly TextBox zones = Lines(76);
@@ -38,7 +48,13 @@ internal sealed class SettingsWindow : Window
     private readonly Slider interval = Slider(FlaplineSettings.MinimumInterWaveDelaySeconds, FlaplineSettings.MaximumInterWaveDelaySeconds);
     private readonly Slider rows = Slider(FlaplineSettings.MinimumTargetRows, FlaplineSettings.MaximumTargetRows);
 
-    private readonly Border preview = new() { Height = 172, ClipToBounds = true };
+    // Match the full-screen window behind the dimmed or shifted board.
+    private readonly Border preview = new()
+    {
+        Background = System.Windows.Media.Brushes.Black,
+        Height = 172,
+        ClipToBounds = true
+    };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, MinHeight = 22 };
     private readonly DispatcherTimer refresh = new() { Interval = TimeSpan.FromMilliseconds(160) };
     private int selected;
@@ -54,6 +70,7 @@ internal sealed class SettingsWindow : Window
         MinWidth = 440;
         MinHeight = 440;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        SizeChanged += (_, _) => preview.Height = Math.Min(172, ActualHeight * 0.24);
 
         monitor.Items.Add("Default for all displays");
         foreach (var screen in System.Windows.Forms.Screen.AllScreens)
@@ -69,36 +86,54 @@ internal sealed class SettingsWindow : Window
             ApplyDraft(drafts.Default);
         };
 
+        var file = new DockPanel();
+        var browse = ActionButton("Browse…", PickFile);
+        DockPanel.SetDock(browse, Dock.Right);
+        file.Children.Add(browse);
+        file.Children.Add(Row("Local file", messageFile));
+
         var tabs = new TabControl();
         tabs.Items.Add(Tab("Board",
             Row("Display mode", mode),
+            Hint("Edit playlists, countdowns and departures in Program. Holiday picks a greeting and colors for the local date."),
             Row("Messages", messages),
-            new TextBlock { Text = "One per line. Try [12345 09:00-17:00] OPEN for weekdays.", TextWrapping = TextWrapping.Wrap },
+            Hint("One per line. Try [12345 09:00-17:00] OPEN for weekdays."),
             Row("Board rows", rows)));
+        tabs.Items.Add(Tab("Program",
+            Row("Playlist", playlist),
+            Hint("Enter a mode and 5–3600 seconds per line, e.g. clock 30. Use random, messages, clock, date, combined, world, countdown, departures, holiday, weather or rss. Set the source for messages in Source."),
+            Row("Countdown event", eventName),
+            Row("Local date and time", eventTime),
+            Hint("Use yyyy-MM-dd HH:mm in 24-hour time, e.g. 2030-01-01 00:00."),
+            Row("Departures", departures),
+            Hint("Enter your own schedule, one trip per line (HH:mm|City|Gate|Status). No live travel data.")));
         tabs.Items.Add(Tab("Source",
             Row("Message source", source),
-            Row("Local file", messageFile),
-            ActionButton("Browse…", PickFile),
+            file,
+            Row("RSS feed (HTTPS)", rssUrl),
             Row("Latitude, longitude", coordinates),
-            new TextBlock
-            {
-                Text = "Weather sends coordinates rounded to two decimals and your IP to Open-Meteo in full-screen Messages mode. Non-commercial use only. Example: 51.51, -0.13. Previews and unavailable sources use manual text.",
-                TextWrapping = TextWrapping.Wrap
-            }));
+            Row("Weather units", units),
+            Hint("For weather, enter coordinates like 51.51, -0.13. Open-Meteo receives them rounded to two decimals. Non-commercial use only."),
+            Hint("Full-screen weather and RSS requests reveal your IP address to the provider. Use a public feed. Previews and unavailable sources use manual messages.")));
         tabs.Items.Add(Tab("Clock and date",
             use24Hour, seconds, padding,
             Row("Date format", dateStyle),
             Row("World cities", zones),
-            new TextBlock { Text = "One IANA zone per line, such as Europe/London. Up to eight cities.", TextWrapping = TextWrapping.Wrap }));
+            Hint("One IANA zone per line, such as Europe/London. Up to eight cities.")));
         tabs.Items.Add(Tab("Appearance",
             Row("Theme", theme),
             Row("Custom lettering", foreground),
             Row("Custom panels", background),
-            new TextBlock { Text = "Choose Custom to use these colors. Enter #RRGGBB, such as #FFCC00." }));
+            Hint("Choose Custom to use these colors. Enter #RRGGBB, such as #FFCC00."),
+            night,
+            Row("Night starts", nightStart),
+            Row("Night ends", nightEnd),
+            Hint("Use local 24-hour times (HH:mm). Night can run past midnight.")));
         tabs.Items.Add(Tab("Motion",
+            Row("Flip speed", speed),
             Row("Message hold (s)", hold),
             Row("Idle interval (s)", interval),
-            idle, reduced, sound, Row("Click volume (%)", volume)));
+            idle, reduced, protection, sound, Row("Click volume (%)", volume)));
 
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(ActionButton("Import…", Import));
@@ -125,13 +160,14 @@ internal sealed class SettingsWindow : Window
         root.Children.Add(tabs);
         Content = root;
 
-        foreach (var field in new[] { messages, zones, foreground, background, messageFile, coordinates })
+        foreach (var field in new[] { messages, zones, foreground, background, messageFile, coordinates,
+            rssUrl, playlist, eventName, eventTime, departures, nightStart, nightEnd })
             field.TextChanged += (_, _) => Edit();
-        foreach (var field in new[] { mode, theme, dateStyle, source })
+        foreach (var field in new[] { mode, theme, dateStyle, source, units, speed })
             field.SelectionChanged += (_, _) => Edit();
         foreach (var field in new[] { hold, interval, rows, volume })
             field.ValueChanged += (_, _) => Edit();
-        foreach (var field in new[] { idle, reduced, use24Hour, seconds, padding, sound })
+        foreach (var field in new[] { idle, reduced, use24Hour, seconds, padding, sound, night, protection })
             field.Click += (_, _) => Edit();
 
         refresh.Tick += (_, _) => RenderDraft();
@@ -178,6 +214,18 @@ internal sealed class SettingsWindow : Window
         source.SelectedItem = settings.Source;
         messageFile.Text = settings.MessageFile;
         coordinates.Text = settings.Coordinates;
+        var program = settings.Program;
+        rssUrl.Text = program.RssUrl;
+        units.SelectedItem = program.Units switch { "celsius" => "Celsius", "fahrenheit" => "Fahrenheit", _ => "Both" };
+        playlist.Text = program.Playlist;
+        eventName.Text = program.EventName;
+        eventTime.Text = program.EventTime;
+        departures.Text = program.Departures;
+        night.IsChecked = program.NightEnabled;
+        nightStart.Text = program.NightStart;
+        nightEnd.Text = program.NightEnd;
+        protection.IsChecked = program.Protection;
+        speed.SelectedItem = program.Speed switch { "rapid" => "Rapid", "instant" => "Instant", _ => "Mechanical" };
         sound.IsChecked = settings.SoundEnabled;
         volume.Value = settings.SoundVolume;
         zones.Text = string.Join(Environment.NewLine, settings.Zones);
@@ -208,6 +256,20 @@ internal sealed class SettingsWindow : Window
             Source = (MessageSource)source.SelectedItem,
             MessageFile = messageFile.Text,
             Coordinates = coordinates.Text.Trim(),
+            Program = new BoardProgram
+            {
+                RssUrl = rssUrl.Text.Trim(),
+                Units = ((string)units.SelectedItem).ToLowerInvariant(),
+                Playlist = playlist.Text,
+                EventName = eventName.Text.Trim(),
+                EventTime = eventTime.Text.Trim(),
+                Departures = departures.Text,
+                NightEnabled = night.IsChecked == true,
+                NightStart = nightStart.Text.Trim(),
+                NightEnd = nightEnd.Text.Trim(),
+                Protection = protection.IsChecked == true,
+                Speed = ((string)speed.SelectedItem).ToLowerInvariant()
+            },
             SoundEnabled = sound.IsChecked == true,
             SoundVolume = (int)Math.Round(volume.Value),
             Zones = zones.Text.Split(['\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries),
@@ -222,20 +284,7 @@ internal sealed class SettingsWindow : Window
             ShowSeconds = seconds.IsChecked == true,
             LeadingZero = padding.IsChecked == true
         };
-        status.Text = "";
-        if (draft.DisplayMode == FlaplineDisplayMode.Messages && draft.Source == MessageSource.Weather &&
-            WeatherBoard.RequestUri(draft.Coordinates) == null)
-            status.Text = "Enter latitude and longitude separated by a comma in Source.";
-        else if (draft.DisplayMode == FlaplineDisplayMode.Messages && draft.Source == MessageSource.File &&
-            string.IsNullOrWhiteSpace(draft.MessageFile))
-            status.Text = "Choose a local message file in Source.";
-        else if (draft.Theme == FlaplineTheme.Custom &&
-            (!FlaplineSettings.IsColor(draft.Foreground) || !FlaplineSettings.IsColor(draft.Background)))
-            status.Text = "Enter two custom colors in #RRGGBB format.";
-        else if (draft.DisplayMode == FlaplineDisplayMode.World && !BoardClock.ValidZones(draft.Zones))
-            status.Text = "Enter 1 to 8 valid IANA time zones in Clock and date.";
-        else if (Encoding.UTF8.GetByteCount(draft.MessageText) > PortableLayout.MaxMessageBytes)
-            status.Text = "Shorten messages to 64 KiB or less.";
+        status.Text = draft.ValidationError() ?? "";
         if (status.Text != "") return false;
         draft.Normalize();
         return true;
@@ -296,14 +345,17 @@ internal sealed class SettingsWindow : Window
     private void Export()
     {
         if (!ReadDraft(out var draft)) return;
-        var dialog = new SaveFileDialog
+        TryFileAction(() =>
         {
-            Filter = "Flapline layouts (*.json)|*.json",
-            FileName = "Flapline.json",
-            Title = "Export layout including manual messages"
-        };
-        if (dialog.ShowDialog(this) == true)
-            TryFileAction(() => File.WriteAllBytes(dialog.FileName, PortableLayout.Export(draft)));
+            var data = PortableLayout.Export(draft);
+            var dialog = new SaveFileDialog
+            {
+                Filter = "Flapline layouts (*.json)|*.json",
+                FileName = "Flapline.json",
+                Title = "Export layout including manual messages"
+            };
+            if (dialog.ShowDialog(this) == true) File.WriteAllBytes(dialog.FileName, data);
+        });
     }
 
     private void TryFileAction(Action action)
@@ -338,10 +390,14 @@ internal sealed class SettingsWindow : Window
         };
     }
 
+    private static TextBlock Hint(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
+
     private static FrameworkElement Row(string label, Control control)
     {
         var row = new DockPanel();
-        row.Children.Add(new Label { Content = label, Width = 136, Target = control });
+        var caption = new Label { Content = label, Width = 136, Target = control };
+        AutomationProperties.SetLabeledBy(control, caption);
+        row.Children.Add(caption);
         if (control is Slider slider)
         {
             var value = new TextBlock { Width = 32, VerticalAlignment = VerticalAlignment.Center };

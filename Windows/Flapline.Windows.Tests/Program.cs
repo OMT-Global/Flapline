@@ -94,4 +94,8 @@ Assert(Read(pager.Targets(messages, 1, 3, true)) == "A👨‍👩‍👦E\u0301"
 LayoutTests.Run(Assert);
 WeatherTests.Run();
 SourceTests.Run(Assert);
+ProgramContentTests.Run();
+FeedTests.Run();
+ProgramValidationTests.Run();
+RuntimeTests.Run(Assert);
 Console.WriteLine("Flapline core tests passed.");
