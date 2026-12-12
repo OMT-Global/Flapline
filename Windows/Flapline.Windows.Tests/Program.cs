@@ -91,4 +91,5 @@ Assert(Read(pager.Targets(messages, 1, 3, true)) == "C", "Resize skipped or repe
 Assert(Read(pager.Targets(messages, 1, 3, true)) == "A👨‍👩‍👦E\u0301", "Single message failed to loop.");
 Assert(Read(pager.Targets(messages, 1, 3, true)) == "🚆BC", "Full final page did not render.");
 Assert(Read(pager.Targets(messages, 1, 3, true)) == "A👨‍👩‍👦E\u0301", "Exact page multiple added a blank page.");
+LayoutTests.Run(Assert);
 Console.WriteLine("Flapline core tests passed.");

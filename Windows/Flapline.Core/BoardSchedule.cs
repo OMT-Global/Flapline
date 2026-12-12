@@ -14,16 +14,27 @@ public sealed class BoardSchedule(FlaplineSettings settings)
     public DateTimeOffset? NextIdle { get; private set; }
     public DateTimeOffset? NextWake => NextIdle < NextContent ? NextIdle : NextContent;
 
+    public bool SystemReducedMotion { get; set; }
+    private bool Static => settings.ReducedMotion || SystemReducedMotion;
+    private bool ClockMode => settings.DisplayMode is FlaplineDisplayMode.Clock
+        or FlaplineDisplayMode.Combined or FlaplineDisplayMode.World;
+
     // A late tick should show the current time immediately if a flip could
     // still be in progress when the next second arrives.
     public bool CanAnimate(DateTimeOffset now) =>
-        settings.DisplayMode != FlaplineDisplayMode.Clock || NextSecond(now) - now > FlipDuration + FrameCadence;
+        !Static && (!ClockMode || NextTick(now) - now > FlipDuration + FrameCadence);
 
-    private static DateTimeOffset NextSecond(DateTimeOffset now) =>
-        now.AddTicks(TimeSpan.TicksPerSecond - now.Ticks % TimeSpan.TicksPerSecond);
+    private DateTimeOffset NextTick(DateTimeOffset now)
+    {
+        // Overflow cities rotate every ten seconds, even with seconds hidden.
+        var period = settings.ShowSeconds ? TimeSpan.TicksPerSecond
+            : settings.DisplayMode == FlaplineDisplayMode.World ? 10 * TimeSpan.TicksPerSecond
+            : TimeSpan.TicksPerMinute;
+        return now.AddTicks(period - now.Ticks % period);
+    }
 
     public TimeSpan WaveDelay(int column, int jitterMilliseconds) =>
-        settings.DisplayMode == FlaplineDisplayMode.Clock
+        ClockMode
             ? TimeSpan.Zero
             : TimeSpan.FromMilliseconds(column * 60 + jitterMilliseconds);
 
@@ -33,7 +44,9 @@ public sealed class BoardSchedule(FlaplineSettings settings)
         switch (settings.DisplayMode)
         {
             case FlaplineDisplayMode.Clock:
-                NextContent = NextSecond(now);
+            case FlaplineDisplayMode.Combined:
+            case FlaplineDisplayMode.World:
+                NextContent = NextTick(now);
                 break;
             case FlaplineDisplayMode.Date:
                 // Resolve the local offset at midnight, which may differ after a DST change.
@@ -47,7 +60,7 @@ public sealed class BoardSchedule(FlaplineSettings settings)
                 }
                 var holdUntil = now.AddSeconds(settings.MessageHoldSeconds);
                 NextContent = holdUntil.AddSeconds(settings.InterWaveDelaySeconds);
-                if (settings.IdleShuffleEnabled)
+                if (settings.IdleShuffleEnabled && !Static)
                 {
                     ScheduleIdle(holdUntil);
                 }
@@ -57,7 +70,7 @@ public sealed class BoardSchedule(FlaplineSettings settings)
 
     public bool TakeIdleTick(DateTimeOffset now)
     {
-        if (!(now >= NextIdle))
+        if (Static || !(now >= NextIdle))
         {
             return false;
         }

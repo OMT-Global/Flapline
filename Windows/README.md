@@ -7,9 +7,32 @@ points:
 - `/c` opens Flapline Options.
 - `/p <HWND>` embeds a live preview in the Windows Screen Saver Settings pane.
 
-It supports manual messages, random boards, clock and date modes, idle shuffle,
-row density, and the classic, terminal, and monochrome themes. Settings stay in
-`%LOCALAPPDATA%\Flapline\settings.json`.
+Settings stay in `%LOCALAPPDATA%\Flapline\settings.json`. Existing single-board
+preferences become the default layout when you next save.
+
+## Options
+
+The board previews edits as you make them. Choose **Save** to apply edits for
+all displays, or **Cancel** to discard them. **Layout for** switches between
+the default and individual displays. Editing a display creates an independent
+copy. **Use default** restores inheritance. The saver follows Windows display
+names, which may change if Windows reassigns a display after a hardware change.
+
+- **Board** selects messages, random letters, a clock, a calendar, the combined
+  layout or world clocks. Time layouts can add rows to fit the information.
+- **Clock and date** controls 12/24-hour time, seconds, hour padding, weekdays
+  and dates. For world clocks, enter one to eight IANA zones such as
+  `America/New_York`, `Europe/London` and `Asia/Tokyo`, one per line.
+- **Appearance** includes the three original themes and custom panel and
+  lettering colors in `#RRGGBB` format.
+- **Motion** adjusts message timing and idle shuffle. Select **Reduce motion**
+  or turn off Windows animation effects to update content without flips.
+
+**Export** writes the selected layout to a version 1 JSON file immediately.
+This includes manual messages (up to 64 KiB), clock preferences, appearance,
+timing, row count and reduced motion. It omits display IDs and other local
+preferences. **Import** previews a layout up to 1 MiB on the selected display
+before saving. Invalid files leave the draft unchanged.
 
 ## Build
 
@@ -40,7 +63,7 @@ options window without installing it.
 
 ## Display timing
 
-Clock digits flip together at the start of each second. Date mode updates at
+Clock digits update together every second, or every minute when seconds are hidden. Date mode updates at
 local midnight. Neither mode shuffles displayed characters.
 
 Messages that exceed one screen continue on the next wave. Each display keeps
