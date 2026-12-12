@@ -46,6 +46,7 @@ final class DisplayClock: NSObject {
 
     private weak var grid: CharacterGrid?
     private let animator = FlipAnimator()
+    private let click = FlipClick()
     private let contentProvider: SplitFlapContentProvider
     private var configuration: SplitFlapConfiguration
     private let isPreview: Bool
@@ -96,6 +97,7 @@ final class DisplayClock: NSObject {
 
     func stop() {
         isRunning = false
+        click.stop()
         cancelPendingWork()
     }
 
@@ -216,6 +218,7 @@ final class DisplayClock: NSObject {
             }
         }
 
+        var clicked = false
         for col in 0..<grid.cols {
             let columnOffset = CFTimeInterval(col) * columnStagger
 
@@ -226,6 +229,10 @@ final class DisplayClock: NSObject {
                 let beginTime = baseTime + columnOffset + rowJitter
                 let target = targets[row][col]
                 guard panel.currentCharacter != target else { continue }
+                if !clicked, let settings = configuration.sources {
+                    click.play(settings, preview: isPreview)
+                    clicked = true
+                }
                 animator.animateTo(
                     target,
                     panel: panel,
