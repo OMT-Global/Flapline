@@ -6,7 +6,7 @@ enum SplitFlapDisplayMode: String, CaseIterable, Codable {
     case random
     case messages
     case clock
-    case date, combined, world
+    case date, combined, world, playlist, countdown, departures, holiday
 
     var title: String {
         switch self {
@@ -16,6 +16,10 @@ enum SplitFlapDisplayMode: String, CaseIterable, Codable {
         case .date: return "Date"
         case .combined: return "Clock & Date"
         case .world: return "World Clocks"
+        case .playlist: return "Playlist"
+        case .countdown: return "Countdown"
+        case .departures: return "Departures"
+        case .holiday: return "Holiday"
         }
     }
 }
@@ -35,7 +39,7 @@ enum SplitFlapMessageOrder: String, CaseIterable, Codable {
 enum SplitFlapMessageSource: String, CaseIterable, Codable {
     case manual
     case quoteFeed
-    case customURL, localFile, weather
+    case customURL, localFile, weather, rss
 
     var title: String {
         switch self {
@@ -44,6 +48,7 @@ enum SplitFlapMessageSource: String, CaseIterable, Codable {
         case .customURL: return "Custom URL"
         case .localFile: return "Local File"
         case .weather: return "Weather"
+        case .rss: return "RSS / Atom"
         }
     }
 }
@@ -123,7 +128,7 @@ struct SplitFlapPalette {
 enum SplitFlapTheme: String, CaseIterable, Codable {
     case classic
     case terminal
-    case monochrome, custom
+    case monochrome, custom, railway, airport, diner, white, neon, cyberpunk
 
     var title: String {
         switch self {
@@ -131,11 +136,25 @@ enum SplitFlapTheme: String, CaseIterable, Codable {
         case .terminal: return "Terminal Green"
         case .monochrome: return "Monochrome"
         case .custom: return "Custom"
+        case .railway, .airport, .diner, .white, .neon, .cyberpunk: return rawValue.capitalized
         }
+    }
+
+    private func preset(_ foreground: String, _ background: String) -> SplitFlapPalette {
+        SplitFlapPalette(identifier: rawValue,
+                         panelBackground: BoardLayout.color(background)!.cgColor,
+                         character: BoardLayout.color(foreground)!.cgColor,
+                         divider: NSColor.black.cgColor, screenBg: NSColor.black.cgColor)
     }
 
     var palette: SplitFlapPalette {
         switch self {
+        case .railway: return preset("#FFE6A1", "#243B31")
+        case .airport: return preset("#FFC244", "#121A24")
+        case .diner: return preset("#FFEFE4", "#B22D3B")
+        case .white: return preset("#151C26", "#E8EBF0")
+        case .neon: return preset("#54DFFF", "#04203A")
+        case .cyberpunk: return preset("#FF69D2", "#25143F")
         case .classic, .custom:
             return SplitFlapPalette(
                 identifier: rawValue,
@@ -204,6 +223,62 @@ struct SplitFlapConfiguration: Codable {
         )
     }
 
+    // Absent in older per-display records. Resolve a fresh value for each slot
+    // so temporary themes and sources never overwrite the saved selection.
+    var program: BoardProgram? {
+        didSet {
+            if messageSource == .rss, oldValue?.rssURL != program?.rssURL { fetchedMessageText = "" }
+        }
+    }
+
+    func resolved(at date: Date, elapsed: TimeInterval = 0) -> Self {
+        var result = self
+        let settings = program ?? BoardProgram()
+        if displayMode == .playlist {
+            let mode = settings.slot(at: elapsed).mode
+            switch mode {
+            case "weather", "rss":
+                result.displayMode = .messages
+                result.messageSource = mode == "weather" ? .weather : .rss
+            default:
+                result.displayMode = SplitFlapDisplayMode(rawValue: mode) ?? .clock
+                if result.displayMode == .playlist { result.displayMode = .clock }
+            }
+        }
+        if result.displayMode == .holiday {
+            result.theme = SplitFlapTheme(rawValue: settings.holidayTheme(at: date)) ?? .classic
+        }
+        return result
+    }
+
+    func appearanceDelay(at date: Date, elapsed: TimeInterval) -> TimeInterval? {
+        var delays = [TimeInterval]()
+        if displayMode == .playlist {
+            delays.append((program ?? BoardProgram()).slot(at: elapsed).remaining)
+        }
+        if program?.nightEnabled == true || program?.protection == true {
+            delays.append(60 - date.timeIntervalSince1970.truncatingRemainder(dividingBy: 60))
+        }
+        if displayMode == .holiday || (displayMode == .playlist && program?.includes("holiday") == true),
+           let end = Calendar.autoupdatingCurrent.dateInterval(of: .day, for: date)?.end {
+            delays.append(end.timeIntervalSince(date))
+        }
+        return delays.min()
+    }
+
+    func applyAppearance(to layer: CALayer, at date: Date) {
+        let night = program?.isNight(at: date) == true
+        let protect = program?.protection == true
+        let phase = Int(abs(date.timeIntervalSince1970 / 60)) % 4
+        let offset: CGFloat = protect && !layout.reducedMotion ? 1 : 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.opacity = (night ? 0.4 : 1) * (protect ? 0.94 - Float(phase) * 0.02 : 1)
+        layer.sublayerTransform = CATransform3DMakeTranslation(
+            phase < 2 ? offset : -offset, phase % 2 == 0 ? offset : -offset, 0)
+        CATransaction.commit()
+    }
+
     var messages: [String] { messages(at: Date()) }
 
     func messages(at date: Date) -> [String] {
@@ -211,7 +286,10 @@ struct SplitFlapConfiguration: Codable {
         switch messageSource {
         case .manual:
             sourceText = messageText
-        case .quoteFeed, .customURL, .localFile, .weather:
+        case .weather:
+            sourceText = fetchedMessageText.isEmpty ? messageText
+                : WeatherBoard.format(fetchedMessageText, units: program?.units ?? "both")
+        case .quoteFeed, .customURL, .localFile, .rss:
             sourceText = fetchedMessageText.isEmpty ? messageText : fetchedMessageText
         }
 
@@ -326,7 +404,9 @@ enum SplitFlapConfigurationStore {
             layout: defaults.data(forKey: "boardLayout")
                 .flatMap { try? JSONDecoder().decode(BoardLayout.self, from: $0) } ?? BoardLayout(),
             sources: defaults.data(forKey: "boardSources")
-                .flatMap { try? JSONDecoder().decode(BoardSources.self, from: $0) }
+                .flatMap { try? JSONDecoder().decode(BoardSources.self, from: $0) },
+            program: defaults.data(forKey: "boardProgram")
+                .flatMap { try? JSONDecoder().decode(BoardProgram.self, from: $0) }
         )
     }
 
@@ -344,6 +424,7 @@ enum SplitFlapConfigurationStore {
         defaults.set(configuration.idleShuffleEnabled, forKey: Key.idleShuffleEnabled)
         defaults.set(configuration.idleDensity, forKey: Key.idleDensity)
         defaults.set(configuration.targetRows, forKey: Key.targetRows)
+        defaults.set(configuration.program.flatMap { try? JSONEncoder().encode($0) }, forKey: "boardProgram")
         defaults.set(configuration.sources.flatMap { try? JSONEncoder().encode($0) }, forKey: "boardSources")
         defaults.set(try? JSONEncoder().encode(configuration.layout), forKey: "boardLayout")
         defaults.set(configuration.theme.rawValue, forKey: Key.theme)
@@ -351,17 +432,41 @@ enum SplitFlapConfigurationStore {
     }
 
     static func reserveWeatherRefresh(_ url: URL, at now: Date = Date(), store: UserDefaults? = nil) -> Bool {
-        let prefs = store ?? defaults
-        let key = "recentForecasts"
+        reserve(url, key: "recentForecasts", interval: WeatherBoard.refreshInterval, at: now, store: store ?? defaults)
+    }
+
+    static func reserveHeadlines(_ url: URL, at now: Date = Date(), store: UserDefaults? = nil) -> Bool {
+        reserve(url, key: "recentHeadlineFeeds", interval: Headlines.refreshInterval, at: now, store: store ?? defaults)
+    }
+
+    private static func reserve(_ url: URL, key: String, interval: TimeInterval,
+                                at now: Date, store prefs: UserDefaults) -> Bool {
         var attempts = (prefs.dictionary(forKey: key) as? [String: Date] ?? [:]).filter {
             let elapsed = now.timeIntervalSince($0.value)
-            return elapsed >= 0 && elapsed < WeatherBoard.refreshInterval
+            return elapsed >= 0 && elapsed < interval
         }
         guard attempts[url.absoluteString] == nil else { return false }
         attempts[url.absoluteString] = now
         prefs.set(attempts, forKey: key)
         prefs.synchronize()
         return true
+    }
+
+    // RSS and JSON URLs can coincide. Keep the parsed results separate, and
+    // bound the number of retained feeds even when display profiles change.
+    static func cachedHeadlines(for url: URL) -> String {
+        let entries = defaults.dictionary(forKey: "headlineCache") as? [String: String]
+        return entries?[url.absoluteString] ?? ""
+    }
+
+    static func saveHeadlines(_ messages: [String], for url: URL) {
+        var entries = defaults.dictionary(forKey: "headlineCache") as? [String: String] ?? [:]
+        if entries.count >= 8, entries[url.absoluteString] == nil, let victim = entries.keys.first {
+            entries.removeValue(forKey: victim)
+        }
+        entries[url.absoluteString] = messages.joined(separator: "\n")
+        defaults.set(entries, forKey: "headlineCache")
+        defaults.synchronize()
     }
 
     private static var recentReports: [String: [String: Any]] {
@@ -440,16 +545,28 @@ final class SplitFlapMessageFeedLoader {
     private var task: Task<Void, Never>?
     private let session: URLSession
     private let reserveForecast: (URL) -> Bool
+    private let reserveHeadlines: (URL) -> Bool
+    private let loadHeadlines: (String) async throws -> [String]
+    private let readHeadlines: (URL) -> String
+    private let writeHeadlines: ([String], URL) -> Void
     private let readCache: (URL) -> String
     private let writeCache: ([String], URL) -> Void
 
     init(
         session: URLSession = URLSession(configuration: .ephemeral),
+        reserveHeadlines: @escaping (URL) -> Bool = { SplitFlapConfigurationStore.reserveHeadlines($0) },
+        loadHeadlines: @escaping (String) async throws -> [String] = Headlines.load,
+        readHeadlines: @escaping (URL) -> String = SplitFlapConfigurationStore.cachedHeadlines,
+        writeHeadlines: @escaping ([String], URL) -> Void = SplitFlapConfigurationStore.saveHeadlines,
         reserveForecast: @escaping (URL) -> Bool = { SplitFlapConfigurationStore.reserveWeatherRefresh($0) },
         readCache: @escaping (URL) -> String = SplitFlapConfigurationStore.cachedFeedMessages,
         writeCache: @escaping ([String], URL) -> Void = SplitFlapConfigurationStore.saveCachedFeedMessages
     ) {
         self.session = session
+        self.reserveHeadlines = reserveHeadlines
+        self.loadHeadlines = loadHeadlines
+        self.readHeadlines = readHeadlines
+        self.writeHeadlines = writeHeadlines
         self.reserveForecast = reserveForecast
         self.readCache = readCache
         self.writeCache = writeCache
@@ -482,7 +599,10 @@ final class SplitFlapMessageFeedLoader {
             return task
         }
         guard let url = Self.feedURL(for: configuration) else {
-            if configuration.messageSource == .weather {
+            if configuration.messageSource == .rss {
+                completion([])
+                status("Enter a valid HTTPS RSS or Atom URL. Using manual messages.")
+            } else if configuration.messageSource == .weather {
                 completion([])
                 status("Check latitude and longitude. Using manual messages.")
             } else {
@@ -490,14 +610,19 @@ final class SplitFlapMessageFeedLoader {
             }
             return nil
         }
+        let rss = configuration.messageSource == .rss
+        let readCache = rss ? readHeadlines : self.readCache
+        let writeCache = rss ? writeHeadlines : self.writeCache
         let cached = readCache(url)
         let hasCache = !cached.isEmpty && cached.utf8.count <= Self.byteLimit
         let weather = configuration.messageSource == .weather
-        if weather {
-            completion(hasCache ? Self.cachedReport(cached) : [])
-            if !reserveForecast(url) {
-                status(hasCache ? "Using cached weather." : "Waiting for weather. Using manual messages.")
-                // Another display may be refreshing this location. Pick up its
+        if weather || rss {
+            let decode = weather ? Self.cachedReport : Self.lines
+            let label = weather ? "weather" : "headlines"
+            completion(hasCache ? decode(cached) : [])
+            if !(rss ? reserveHeadlines(url) : reserveForecast(url)) {
+                status(hasCache ? "Using cached \(label)." : "Waiting for \(label). Using manual messages.")
+                // Another display may be refreshing this source. Pick up its
                 // result without a second request, even in another saver host.
                 task = Task { @MainActor [readCache] in
                     for seconds in [1, 3, 8] {
@@ -505,8 +630,8 @@ final class SplitFlapMessageFeedLoader {
                         guard !Task.isCancelled else { return }
                         let updated = readCache(url)
                         if updated != cached, !updated.isEmpty, updated.utf8.count <= Self.byteLimit {
-                            status("Using cached weather.")
-                            completion(Self.cachedReport(updated))
+                            status("Using cached \(label).")
+                            completion(decode(updated))
                             return
                         }
                     }
@@ -517,9 +642,11 @@ final class SplitFlapMessageFeedLoader {
             completion(Self.lines(in: cached))
         }
         status("Refreshing feed…")
-        task = Task { @MainActor [session, writeCache] in
+        task = Task { @MainActor [session, writeCache, loadHeadlines] in
             do {
-                let messages = try await Self.fetch(url, session: session, weather: weather)
+                try Task.checkCancellation()
+                let messages = rss ? try await loadHeadlines(url.absoluteString)
+                    : try await Self.fetch(url, session: session, weather: weather)
                 try Task.checkCancellation()
                 writeCache(messages, url)
                 status("Feed refreshed.")
@@ -534,7 +661,7 @@ final class SplitFlapMessageFeedLoader {
         return task
     }
 
-    private static func cachedReport(_ text: String) -> [String] {
+    static func cachedReport(_ text: String) -> [String] {
         ["CACHED " + text.replacingOccurrences(of: "TODAY LOW", with: "LOW")]
     }
 
@@ -565,6 +692,8 @@ final class SplitFlapMessageFeedLoader {
         switch configuration.messageSource {
         case .manual, .localFile:
             return nil
+        case .rss:
+            return Headlines.url(for: configuration.program?.rssURL ?? "")
         case .weather:
             return WeatherBoard.url(for: configuration.sources?.coordinates ?? "")
         case .quoteFeed:
@@ -705,6 +834,16 @@ final class SplitFlapContentProvider {
             return randomTargets(rows: rows, cols: cols)
         case .messages:
             return textTargets(messagePage(advance: advanceMessages, rows: rows, cols: cols), rows: rows, cols: cols)
+        case .playlist:
+            let first = configuration.resolved(at: now())
+            return SplitFlapContentProvider(configuration: first, now: now)
+                .immediateTargets(rows: rows, cols: cols, preview: preview, advanceMessages: advanceMessages)
+        case .countdown, .departures, .holiday:
+            let inset = textInset(rows: rows, cols: cols)
+            let lines = (configuration.program ?? BoardProgram()).lines(
+                for: configuration.displayMode.rawValue, at: now(),
+                rows: max(1, rows - 2 * inset), columns: max(1, cols - 2 * inset))
+            return textTargets(lines, rows: rows, cols: cols)
         case .clock, .date, .combined, .world:
             let lines = configuration.layout.lines(for: configuration.displayMode, at: now(), rows: rows, columns: cols)
             return textTargets(lines, rows: rows, cols: cols)

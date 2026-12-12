@@ -22,6 +22,7 @@ final class FlipAnimator {
         panel: SplitFlapPanel,
         beginTime: CFTimeInterval? = nil,
         direct: Bool = false,
+        rapid: Bool = false,
         batchedTransaction: Bool = false,
         shouldContinue: @escaping () -> Bool = { true },
         completion: (() -> Void)? = nil
@@ -31,6 +32,7 @@ final class FlipAnimator {
             to: targetChar,
             beginTime: beginTime ?? CACurrentMediaTime(),
             direct: direct,
+            rapid: rapid,
             batchedTransaction: batchedTransaction,
             shouldContinue: shouldContinue,
             completion: completion

@@ -23,6 +23,14 @@ enum WeatherBoard {
         return parts.url
     }
 
+    // Keep both scales in the cache so changing units works offline.
+    static func format(_ message: String, units: String) -> String {
+        guard units == "celsius" || units == "fahrenheit" else { return message }
+        return message.replacingOccurrences(of: "(-?[0-9]+°C) / (-?[0-9]+°F)",
+                                            with: units == "celsius" ? "$1" : "$2",
+                                            options: .regularExpression)
+    }
+
     private struct Forecast: Decodable {
         struct Current: Decodable {
             let temperature_2m: Double

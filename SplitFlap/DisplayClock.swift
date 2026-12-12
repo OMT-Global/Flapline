@@ -21,13 +21,19 @@ struct DisplaySchedule: Equatable {
             let interval = configuration.layout.showSeconds ? 1.0 : (configuration.displayMode == .world ? 10.0 : 60.0)
             let seconds = wallTime.timeIntervalSinceReferenceDate
             return Self(delay: (floor(seconds / interval) + 1) * interval - seconds, action: .refreshTime)
+        case .playlist:
+            return afterFrame(configuration.resolved(at: wallTime, elapsed: elapsed), wallTime: wallTime, elapsed: elapsed)
+        case .countdown, .departures, .holiday:
+            // All three modes may page when the board is narrow.
+            let seconds = wallTime.timeIntervalSince1970
+            return Self(delay: (floor(seconds / 10) + 1) * 10 - seconds, action: .refreshTime)
         case .date:
             let midnight = Calendar.autoupdatingCurrent.dateInterval(of: .day, for: wallTime)?.end
             return Self(delay: midnight?.timeIntervalSince(wallTime) ?? 60, action: .refreshTime)
         case .messages, .random:
             let hold = configuration.messageHoldSeconds
             let interval = configuration.waveIntervalSeconds
-            guard !configuration.layout.reducedMotion, configuration.idleShuffleEnabled, configuration.idleDensity > 0 else {
+            guard !configuration.instantTransitions, configuration.idleShuffleEnabled, configuration.idleDensity > 0 else {
                 return Self(delay: hold + interval, action: .wave)
             }
             return Self(delay: hold, action: .drift(until: elapsed + hold + interval))
@@ -40,6 +46,10 @@ struct DisplaySchedule: Equatable {
             ? Self(delay: remaining, action: .wave)
             : Self(delay: 0.5, action: .drift(until: deadline))
     }
+}
+
+extension SplitFlapConfiguration {
+    var instantTransitions: Bool { layout.reducedMotion || program?.speed == "instant" }
 }
 
 final class DisplayClock: NSObject {
@@ -122,7 +132,7 @@ final class DisplayClock: NSObject {
             guard let self, self.isRunning, self.isCurrentGeneration(generation),
                   let grid = self.grid else { return }
             self.ticker = nil
-            if self.configuration.layout.reducedMotion {
+            if self.configuration.instantTransitions {
                 self.showImmediateFrame(advanceMessages: true)
                 return
             }
@@ -133,7 +143,7 @@ final class DisplayClock: NSObject {
                 self.idleTick(grid: grid)
                 self.schedule(.afterDrift(until: deadline, elapsed: CACurrentMediaTime()))
             case .drift, .wave:
-                self.startWave(grid: grid, direct: false)
+                self.startWave(grid: grid, direct: self.configuration.program?.speed == "rapid")
             }
         }
         ticker = timer
@@ -182,6 +192,7 @@ final class DisplayClock: NSObject {
             animator.animateTo(
                 target,
                 panel: panel,
+                rapid: configuration.program?.speed == "rapid",
                 batchedTransaction: true,
                 shouldContinue: { [weak self] in self?.isCurrentGeneration(generation) ?? false }
             )
@@ -218,6 +229,7 @@ final class DisplayClock: NSObject {
             }
         }
 
+        let silent = configuration.program?.isNight(at: now()) == true
         var clicked = false
         for col in 0..<grid.cols {
             let columnOffset = CFTimeInterval(col) * columnStagger
@@ -229,7 +241,7 @@ final class DisplayClock: NSObject {
                 let beginTime = baseTime + columnOffset + rowJitter
                 let target = targets[row][col]
                 guard panel.currentCharacter != target else { continue }
-                if !clicked, let settings = configuration.sources {
+                if !silent, !clicked, let settings = configuration.sources {
                     click.play(settings, preview: isPreview)
                     clicked = true
                 }
@@ -238,6 +250,7 @@ final class DisplayClock: NSObject {
                     panel: panel,
                     beginTime: beginTime,
                     direct: direct,
+                    rapid: configuration.program?.speed == "rapid",
                     batchedTransaction: true,
                     shouldContinue: { [weak self] in self?.isCurrentGeneration(generation) ?? false }
                 )
