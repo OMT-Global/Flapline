@@ -6,6 +6,7 @@ final class CharacterGrid {
     private struct LayoutMetrics {
         let bounds: CGRect
         let panelSize: CGSize
+        let scale: CGFloat
         let rows: Int
         let cols: Int
         let originX: CGFloat
@@ -15,6 +16,7 @@ final class CharacterGrid {
         func canReusePanelFrames(from previous: LayoutMetrics) -> Bool {
             rows == previous.rows
                 && cols == previous.cols
+                && scale == previous.scale
                 && panelSize == previous.panelSize
                 && paletteIdentifier == previous.paletteIdentifier
         }
@@ -53,7 +55,7 @@ final class CharacterGrid {
     }
 
     private func layout(bounds: CGRect, isPreview: Bool, scale: CGFloat) {
-        let metrics = makeLayoutMetrics(bounds: bounds, isPreview: isPreview)
+        let metrics = makeLayoutMetrics(bounds: bounds, isPreview: isPreview, scale: scale)
         let dimensionsChanged = rows != metrics.rows
             || cols != metrics.cols
             || !hasPanelGrid(rows: metrics.rows, cols: metrics.cols)
@@ -67,7 +69,7 @@ final class CharacterGrid {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         containerLayer.frame = metrics.bounds
-        containerLayer.backgroundColor = configuration.theme.palette.screenBg
+        containerLayer.backgroundColor = configuration.palette.screenBg
 
         if dimensionsChanged {
             rebuildPanels(using: metrics, scale: scale)
@@ -90,13 +92,14 @@ final class CharacterGrid {
         panels = []
         var flat: [SplitFlapPanel] = []
 
+        let palette = configuration.palette
         for r in 0..<rows {
             var row: [SplitFlapPanel] = []
             for c in 0..<cols {
                 let panel = SplitFlapPanel(
                     size: metrics.panelSize,
                     scale: scale,
-                    palette: configuration.theme.palette
+                    palette: palette
                 )
                 panel.panelLayer.frame = panelFrame(row: r, col: c, metrics: metrics)
                 containerLayer.addSublayer(panel.panelLayer)
@@ -145,7 +148,7 @@ final class CharacterGrid {
         layout(bounds: bounds, isPreview: isPreview, scale: scale)
     }
 
-    private func makeLayoutMetrics(bounds: CGRect, isPreview: Bool) -> LayoutMetrics {
+    private func makeLayoutMetrics(bounds: CGRect, isPreview: Bool, scale: CGFloat) -> LayoutMetrics {
         let ps = computePanelSize(for: bounds, isPreview: isPreview)
         let newCols = Int(floor((bounds.width  + gap) / (ps.width  + gap)))
         let newRows = Int(floor((bounds.height + gap) / (ps.height + gap)))
@@ -160,11 +163,12 @@ final class CharacterGrid {
         return LayoutMetrics(
             bounds: bounds,
             panelSize: ps,
+            scale: scale,
             rows: rows,
             cols: cols,
             originX: originX,
             originY: originY,
-            paletteIdentifier: configuration.theme.palette.identifier
+            paletteIdentifier: configuration.palette.identifier
         )
     }
 
