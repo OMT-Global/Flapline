@@ -20,7 +20,12 @@ internal sealed class SettingsWindow : Window
     private readonly ComboBox mode = new() { ItemsSource = Enum.GetValues<FlaplineDisplayMode>() };
     private readonly ComboBox theme = new() { ItemsSource = Enum.GetValues<FlaplineTheme>() };
     private readonly ComboBox dateStyle = new() { ItemsSource = Enum.GetValues<DateDisplay>() };
-    private readonly TextBox messages = Lines(115);
+    private readonly TextBox messages = Lines(86);
+    private readonly ComboBox source = new() { ItemsSource = Enum.GetValues<MessageSource>() };
+    private readonly TextBox messageFile = new() { IsReadOnly = true };
+    private readonly TextBox coordinates = new();
+    private readonly CheckBox sound = new() { Content = "Play flip clicks in full-screen mode" };
+    private readonly Slider volume = Slider(0, 100);
     private readonly TextBox zones = Lines(76);
     private readonly TextBox foreground = new();
     private readonly TextBox background = new();
@@ -68,8 +73,18 @@ internal sealed class SettingsWindow : Window
         tabs.Items.Add(Tab("Board",
             Row("Display mode", mode),
             Row("Messages", messages),
-            new TextBlock { Text = "Enter one message per line." },
+            new TextBlock { Text = "One per line. Try [12345 09:00-17:00] OPEN for weekdays.", TextWrapping = TextWrapping.Wrap },
             Row("Board rows", rows)));
+        tabs.Items.Add(Tab("Source",
+            Row("Message source", source),
+            Row("Local file", messageFile),
+            ActionButton("Browse…", PickFile),
+            Row("Latitude, longitude", coordinates),
+            new TextBlock
+            {
+                Text = "Weather sends coordinates rounded to two decimals and your IP to Open-Meteo in full-screen Messages mode. Non-commercial use only. Example: 51.51, -0.13. Previews and unavailable sources use manual text.",
+                TextWrapping = TextWrapping.Wrap
+            }));
         tabs.Items.Add(Tab("Clock and date",
             use24Hour, seconds, padding,
             Row("Date format", dateStyle),
@@ -83,7 +98,7 @@ internal sealed class SettingsWindow : Window
         tabs.Items.Add(Tab("Motion",
             Row("Message hold (s)", hold),
             Row("Idle interval (s)", interval),
-            idle, reduced));
+            idle, reduced, sound, Row("Click volume (%)", volume)));
 
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(ActionButton("Import…", Import));
@@ -110,13 +125,13 @@ internal sealed class SettingsWindow : Window
         root.Children.Add(tabs);
         Content = root;
 
-        foreach (var field in new[] { messages, zones, foreground, background })
+        foreach (var field in new[] { messages, zones, foreground, background, messageFile, coordinates })
             field.TextChanged += (_, _) => Edit();
-        foreach (var field in new[] { mode, theme, dateStyle })
+        foreach (var field in new[] { mode, theme, dateStyle, source })
             field.SelectionChanged += (_, _) => Edit();
-        foreach (var field in new[] { hold, interval, rows })
+        foreach (var field in new[] { hold, interval, rows, volume })
             field.ValueChanged += (_, _) => Edit();
-        foreach (var field in new[] { idle, reduced, use24Hour, seconds, padding })
+        foreach (var field in new[] { idle, reduced, use24Hour, seconds, padding, sound })
             field.Click += (_, _) => Edit();
 
         refresh.Tick += (_, _) => RenderDraft();
@@ -160,6 +175,11 @@ internal sealed class SettingsWindow : Window
         theme.SelectedItem = settings.Theme;
         dateStyle.SelectedItem = settings.DateStyle;
         messages.Text = settings.MessageText;
+        source.SelectedItem = settings.Source;
+        messageFile.Text = settings.MessageFile;
+        coordinates.Text = settings.Coordinates;
+        sound.IsChecked = settings.SoundEnabled;
+        volume.Value = settings.SoundVolume;
         zones.Text = string.Join(Environment.NewLine, settings.Zones);
         foreground.Text = settings.Foreground;
         background.Text = settings.Background;
@@ -185,6 +205,11 @@ internal sealed class SettingsWindow : Window
             Theme = (FlaplineTheme)theme.SelectedItem,
             DateStyle = (DateDisplay)dateStyle.SelectedItem,
             MessageText = messages.Text,
+            Source = (MessageSource)source.SelectedItem,
+            MessageFile = messageFile.Text,
+            Coordinates = coordinates.Text.Trim(),
+            SoundEnabled = sound.IsChecked == true,
+            SoundVolume = (int)Math.Round(volume.Value),
             Zones = zones.Text.Split(['\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries),
             Foreground = foreground.Text.Trim(),
             Background = background.Text.Trim(),
@@ -198,7 +223,13 @@ internal sealed class SettingsWindow : Window
             LeadingZero = padding.IsChecked == true
         };
         status.Text = "";
-        if (draft.Theme == FlaplineTheme.Custom &&
+        if (draft.DisplayMode == FlaplineDisplayMode.Messages && draft.Source == MessageSource.Weather &&
+            WeatherBoard.RequestUri(draft.Coordinates) == null)
+            status.Text = "Enter latitude and longitude separated by a comma in Source.";
+        else if (draft.DisplayMode == FlaplineDisplayMode.Messages && draft.Source == MessageSource.File &&
+            string.IsNullOrWhiteSpace(draft.MessageFile))
+            status.Text = "Choose a local message file in Source.";
+        else if (draft.Theme == FlaplineTheme.Custom &&
             (!FlaplineSettings.IsColor(draft.Foreground) || !FlaplineSettings.IsColor(draft.Background)))
             status.Text = "Enter two custom colors in #RRGGBB format.";
         else if (draft.DisplayMode == FlaplineDisplayMode.World && !BoardClock.ValidZones(draft.Zones))
@@ -240,6 +271,19 @@ internal sealed class SettingsWindow : Window
             SettingsStore.Save(drafts);
             Close();
         });
+    }
+
+    private void PickFile()
+    {
+        var dialog = new OpenFileDialog { Filter = "Local messages (*.txt, *.json)|*.txt;*.json" };
+        if (dialog.ShowDialog(this) != true) return;
+        if (MessageSources.ReadFile(dialog.FileName) is null)
+        {
+            status.Text = "Select a local UTF-8 text or JSON message file up to 256 KiB.";
+            return;
+        }
+        messageFile.Text = dialog.FileName;
+        source.SelectedItem = MessageSource.File;
     }
 
     private void Import()

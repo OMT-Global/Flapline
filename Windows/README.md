@@ -77,3 +77,33 @@ The content scheduler sleeps until the next clock, message, date, or idle
 deadline. A separate 30 fps render timer starts only while one or more panels
 are transitioning and stops as soon as they settle, so a static board does not
 continuously repaint.
+
+## Message sources and sound
+
+Choose **Messages** on the Board tab. The Source tab offers three choices.
+
+- **Manual** uses the text in Options. This is the default and the fallback
+  if a selected file or weather service becomes unavailable.
+- **File** reads a local UTF-8 file up to 256 KiB once a minute while the
+  saver is active. Choose a text file with one message per line or a JSON
+  file containing an array of strings or an object like
+  `{"messages":["Hello","Café"]}`.
+- **Weather** fetches current conditions and today's low and high from
+  [Open-Meteo](https://open-meteo.com/) on startup and every 30 minutes
+  per active board. Enter latitude and longitude manually. The service
+  receives these coordinates rounded to two decimals and your IP address.
+  Use the [free service for non-commercial purposes](https://open-meteo.com/en/terms).
+  Weather data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+  Flapline summarizes weather codes and rounds temperatures for display.
+
+Prefix a manual or file message with `[12345 09:00-17:00] OPEN` to show OPEN
+on weekdays. Days run from 1 (Monday) to 7 (Sunday). Start times are inclusive
+and end times exclusive in local time. An overnight period belongs to its
+starting day. Messages without a recognized prefix always participate.
+The board checks the schedule at each message change and shows Flapline
+if no scheduled lines are active.
+
+The Motion tab can enable soft generated flip clicks and adjust their volume.
+Sound is off by default. Previews stay silent and use manual messages.
+Portable exports include manual text and its schedule. They omit file paths,
+coordinates, fetched messages and sound preferences.

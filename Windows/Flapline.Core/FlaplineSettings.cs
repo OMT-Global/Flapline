@@ -14,6 +14,13 @@ public enum FlaplineDisplayMode
     World
 }
 
+public enum MessageSource
+{
+    Manual,
+    File,
+    Weather
+}
+
 public enum DateDisplay
 {
     Date,
@@ -54,6 +61,11 @@ public sealed class FlaplineSettings
     public string Foreground { get; set; } = "#F6B73C";
     public string Background { get; set; } = "#191713";
     public bool ReducedMotion { get; set; }
+    public MessageSource Source { get; set; }
+    public string MessageFile { get; set; } = "";
+    public string Coordinates { get; set; } = "";
+    public bool SoundEnabled { get; set; }
+    public int SoundVolume { get; set; } = 30;
 
     public FlaplineSettings Copy()
     {
@@ -68,6 +80,10 @@ public sealed class FlaplineSettings
     public void Normalize()
     {
         if (!Enum.IsDefined(DisplayMode)) DisplayMode = FlaplineDisplayMode.Messages;
+        if (!Enum.IsDefined(Source)) Source = MessageSource.Manual;
+        MessageFile ??= "";
+        Coordinates ??= "";
+        SoundVolume = Math.Clamp(SoundVolume, 0, 100);
         if (!Enum.IsDefined(Theme)) Theme = FlaplineTheme.Classic;
         if (!Enum.IsDefined(DateStyle)) DateStyle = DateDisplay.Date;
         if (!IsColor(Foreground)) Foreground = "#F6B73C";

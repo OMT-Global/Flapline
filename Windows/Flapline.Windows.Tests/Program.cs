@@ -92,4 +92,6 @@ Assert(Read(pager.Targets(messages, 1, 3, true)) == "A👨‍👩‍👦E\u0301"
 Assert(Read(pager.Targets(messages, 1, 3, true)) == "🚆BC", "Full final page did not render.");
 Assert(Read(pager.Targets(messages, 1, 3, true)) == "A👨‍👩‍👦E\u0301", "Exact page multiple added a blank page.");
 LayoutTests.Run(Assert);
+WeatherTests.Run();
+SourceTests.Run(Assert);
 Console.WriteLine("Flapline core tests passed.");
