@@ -21,6 +21,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
     private CellState[,] cells = new CellState[0, 0];
     private DrawingVisual[,] cellVisuals = new DrawingVisual[0, 0];
     private readonly BoardSchedule schedule;
+    private readonly BoardClock clock;
     private readonly MessagePager pager = new();
     private bool started;
     private int rows;
@@ -36,7 +37,8 @@ internal sealed class SplitFlapBoard : FrameworkElement
         this.settings = settings;
         this.settings.Normalize();
         schedule = new BoardSchedule(settings);
-        palette = Palette.For(settings.Theme);
+        clock = new BoardClock(settings);
+        palette = Palette.For(settings);
         visuals = new VisualCollection(this);
         SnapsToDevicePixels = true;
 
@@ -63,14 +65,24 @@ internal sealed class SplitFlapBoard : FrameworkElement
         }
 
         started = true;
+        SystemParameters.StaticPropertyChanged += SystemPreferenceChanged;
+        schedule.SystemReducedMotion = !SystemParameters.ClientAreaAnimation;
         RebuildGrid();
     }
 
     internal void Stop()
     {
         started = false;
+        SystemParameters.StaticPropertyChanged -= SystemPreferenceChanged;
         scheduler.Stop();
         animationTimer.Stop();
+    }
+
+    private void SystemPreferenceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (schedule.SystemReducedMotion == !SystemParameters.ClientAreaAnimation) return;
+        schedule.SystemReducedMotion = !SystemParameters.ClientAreaAnimation;
+        RebuildGrid();
     }
 
     protected override int VisualChildrenCount => visuals.Count;
@@ -87,8 +99,20 @@ internal sealed class SplitFlapBoard : FrameworkElement
         }
 
         rows = settings.TargetRows;
-        panelHeight = Math.Max(12, Math.Floor((ActualHeight - Gap * (rows + 1)) / rows));
-        panelWidth = Math.Max(8, Math.Floor(panelHeight * 0.62));
+        // Let clock boards borrow extra rows when text would be clipped.
+        if (settings.DisplayMode == FlaplineDisplayMode.World)
+            rows = Math.Max(rows, settings.Zones.Length + 2);
+        if (settings.DisplayMode == FlaplineDisplayMode.Combined)
+            rows = Math.Max(rows, 5);
+        panelHeight = Math.Max(4, Math.Floor((ActualHeight - Gap * (rows + 1)) / rows));
+        panelWidth = Math.Max(3, Math.Floor(panelHeight * 0.62));
+        if (settings.DisplayMode is FlaplineDisplayMode.Clock or FlaplineDisplayMode.Date
+            or FlaplineDisplayMode.Combined or FlaplineDisplayMode.World)
+        {
+            int minimum = settings.DisplayMode == FlaplineDisplayMode.World ? 26 : 16;
+            panelWidth = Math.Clamp(Math.Floor((ActualWidth + Gap) / minimum) - Gap, 3, panelWidth);
+            panelHeight = Math.Min(panelHeight, Math.Floor(panelWidth / 0.62));
+        }
         columns = Math.Max(1, (int)Math.Floor((ActualWidth + Gap) / (panelWidth + Gap)));
         var totalWidth = columns * (panelWidth + Gap) - Gap;
         var totalHeight = rows * (panelHeight + Gap) - Gap;
@@ -181,9 +205,10 @@ internal sealed class SplitFlapBoard : FrameworkElement
             case FlaplineDisplayMode.Random:
                 return FlaplineCore.RandomTargets(rows, columns, random);
             case FlaplineDisplayMode.Clock:
-                return FlaplineCore.TextTargets(new[] { now.ToString("HH:mm:ss") }, rows, columns);
             case FlaplineDisplayMode.Date:
-                return FlaplineCore.TextTargets(new[] { now.ToString("d", CultureInfo.CurrentCulture) }, rows, columns);
+            case FlaplineDisplayMode.Combined:
+            case FlaplineDisplayMode.World:
+                return FlaplineCore.TextTargets(clock.Lines(now, Math.Max(1, columns - 2)), rows, columns);
             default:
                 return pager.Targets(settings.Messages, rows, columns, advanceMessage);
         }
@@ -346,7 +371,7 @@ internal sealed class SplitFlapBoard : FrameworkElement
 
     private void DrawCharacter(DrawingContext context, string character, Rect rect)
     {
-        var fontSize = Math.Max(8, rect.Height * 0.62);
+        var fontSize = Math.Max(3, rect.Height * 0.62);
         var key = new TextCacheKey(character, (int)Math.Round(fontSize * 10), (int)Math.Round(pixelsPerDip * 100));
         if (!textCache.TryGetValue(key, out var text))
         {
@@ -419,10 +444,11 @@ internal sealed class SplitFlapBoard : FrameworkElement
 
     private sealed record Palette(Brush Screen, Brush Panel, Brush Character, Pen Divider)
     {
-        internal static Palette For(FlaplineTheme theme)
+        internal static Palette For(FlaplineSettings settings)
         {
-            var colors = theme switch
+            var colors = settings.Theme switch
             {
+                FlaplineTheme.Custom => (Screen: "#080808", Panel: settings.Background, Character: settings.Foreground, Divider: "#000000"),
                 FlaplineTheme.Terminal => (Screen: "#030706", Panel: "#050D0A", Character: "#59FF94", Divider: "#000504"),
                 FlaplineTheme.Monochrome => (Screen: "#090909", Panel: "#141416", Character: "#F0F0E6", Divider: "#040405"),
                 _ => (Screen: "#0D0B08", Panel: "#191713", Character: "#F6B73C", Divider: "#050403")

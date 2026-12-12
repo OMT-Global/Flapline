@@ -17,35 +17,29 @@ internal static class SettingsStore
         "settings.json"
     );
 
-    public static FlaplineSettings Load()
+    public static WindowsSettings Load()
     {
         try
         {
             if (File.Exists(SettingsPath))
             {
-                var settings = JsonSerializer.Deserialize<FlaplineSettings>(File.ReadAllText(SettingsPath), JsonOptions);
-                if (settings is not null)
-                {
-                    settings.Normalize();
-                    return settings;
-                }
+                return WindowsSettings.Parse(File.ReadAllText(SettingsPath));
             }
         }
         catch (JsonException)
         {
             // A corrupt local preference file should not prevent the saver from starting.
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Fall back to defaults when the profile is temporarily unavailable.
         }
 
-        return new FlaplineSettings();
+        return new WindowsSettings();
     }
 
-    public static void Save(FlaplineSettings settings)
+    public static void Save(WindowsSettings settings)
     {
-        settings.Normalize();
         var directory = Path.GetDirectoryName(SettingsPath)!;
         Directory.CreateDirectory(directory);
 

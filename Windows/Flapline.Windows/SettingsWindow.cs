@@ -1,118 +1,321 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace Flapline.Windows;
 
 internal sealed class SettingsWindow : Window
 {
-    private readonly FlaplineSettings settings;
-    private readonly ComboBox mode = new();
-    private readonly TextBox messages = new();
-    private readonly Slider hold = Slider(
-        FlaplineSettings.MinimumMessageHoldSeconds,
-        FlaplineSettings.MaximumMessageHoldSeconds
-    );
-    private readonly Slider interWaveDelay = Slider(
-        FlaplineSettings.MinimumInterWaveDelaySeconds,
-        FlaplineSettings.MaximumInterWaveDelaySeconds
-    );
+    private readonly WindowsSettings drafts;
+    private readonly ComboBox monitor = new();
+    private readonly List<string> devices = [""];
+    private readonly Button reset = new() { Content = "Use default" };
+    private readonly ComboBox mode = new() { ItemsSource = Enum.GetValues<FlaplineDisplayMode>() };
+    private readonly ComboBox theme = new() { ItemsSource = Enum.GetValues<FlaplineTheme>() };
+    private readonly ComboBox dateStyle = new() { ItemsSource = Enum.GetValues<DateDisplay>() };
+    private readonly TextBox messages = Lines(115);
+    private readonly TextBox zones = Lines(76);
+    private readonly TextBox foreground = new();
+    private readonly TextBox background = new();
     private readonly CheckBox idle = new() { Content = "Shuffle idle panels between waves" };
-    private readonly Slider rows = Slider(
-        FlaplineSettings.MinimumTargetRows,
-        FlaplineSettings.MaximumTargetRows
-    );
-    private readonly ComboBox theme = new();
+    private readonly CheckBox reduced = new() { Content = "Reduce motion (also follows Windows animations)" };
+    private readonly CheckBox use24Hour = new() { Content = "24-hour time" };
+    private readonly CheckBox seconds = new() { Content = "Show seconds" };
+    private readonly CheckBox padding = new() { Content = "Leading zero on hour" };
+    private readonly Slider hold = Slider(FlaplineSettings.MinimumMessageHoldSeconds, FlaplineSettings.MaximumMessageHoldSeconds);
+    private readonly Slider interval = Slider(FlaplineSettings.MinimumInterWaveDelaySeconds, FlaplineSettings.MaximumInterWaveDelaySeconds);
+    private readonly Slider rows = Slider(FlaplineSettings.MinimumTargetRows, FlaplineSettings.MaximumTargetRows);
 
-    internal SettingsWindow(FlaplineSettings settings)
+    private readonly Border preview = new() { Height = 172, ClipToBounds = true };
+    private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, MinHeight = 22 };
+    private readonly DispatcherTimer refresh = new() { Interval = TimeSpan.FromMilliseconds(160) };
+    private int selected;
+    private bool loading;
+    private bool changed;
+
+    internal SettingsWindow(WindowsSettings settings)
     {
-        this.settings = settings;
+        drafts = settings;
         Title = "Flapline Options";
-        Width = 560;
-        Height = 610;
-        ResizeMode = ResizeMode.NoResize;
+        Width = 620;
+        Height = Math.Min(720, SystemParameters.WorkArea.Height);
+        MinWidth = 440;
+        MinHeight = 440;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
-        mode.ItemsSource = Enum.GetValues<FlaplineDisplayMode>();
-        theme.ItemsSource = Enum.GetValues<FlaplineTheme>();
-        messages.AcceptsReturn = true;
-        messages.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        messages.Height = 150;
-        messages.TextWrapping = TextWrapping.Wrap;
-
-        mode.SelectedItem = settings.DisplayMode;
-        messages.Text = settings.MessageText;
-        hold.Value = settings.MessageHoldSeconds;
-        interWaveDelay.Value = settings.InterWaveDelaySeconds;
-        idle.IsChecked = settings.IdleShuffleEnabled;
-        rows.Value = settings.TargetRows;
-        theme.SelectedItem = settings.Theme;
-
-        var form = new StackPanel { Margin = new Thickness(24) };
-        form.Children.Add(Row("Display", mode));
-        form.Children.Add(Block("Messages", messages));
-        form.Children.Add(Row("Message hold", hold));
-        form.Children.Add(Row("Time between waves", interWaveDelay));
-        form.Children.Add(idle);
-        form.Children.Add(Row("Board rows", rows));
-        form.Children.Add(Row("Theme", theme));
-
-        var buttons = new StackPanel
+        monitor.Items.Add("Default for all displays");
+        foreach (var screen in System.Windows.Forms.Screen.AllScreens)
         {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 24, 0, 0)
+            devices.Add(screen.DeviceName);
+            monitor.Items.Add($"{screen.DeviceName} ({screen.Bounds.Width} × {screen.Bounds.Height})");
+        }
+        monitor.SelectedIndex = 0;
+        monitor.SelectionChanged += (_, _) => SelectDisplay();
+        reset.Click += (_, _) =>
+        {
+            drafts.Overrides.Remove(Device);
+            ApplyDraft(drafts.Default);
         };
-        var cancel = new Button { Content = "Cancel", Width = 88, Margin = new Thickness(0, 0, 10, 0) };
-        var save = new Button { Content = "Save", Width = 88, IsDefault = true };
-        cancel.Click += (_, _) => Close();
-        save.Click += (_, _) => SaveAndClose();
-        buttons.Children.Add(cancel);
+
+        var tabs = new TabControl();
+        tabs.Items.Add(Tab("Board",
+            Row("Display mode", mode),
+            Row("Messages", messages),
+            new TextBlock { Text = "Enter one message per line." },
+            Row("Board rows", rows)));
+        tabs.Items.Add(Tab("Clock and date",
+            use24Hour, seconds, padding,
+            Row("Date format", dateStyle),
+            Row("World cities", zones),
+            new TextBlock { Text = "One IANA zone per line, such as Europe/London. Up to eight cities.", TextWrapping = TextWrapping.Wrap }));
+        tabs.Items.Add(Tab("Appearance",
+            Row("Theme", theme),
+            Row("Custom lettering", foreground),
+            Row("Custom panels", background),
+            new TextBlock { Text = "Choose Custom to use these colors. Enter #RRGGBB, such as #FFCC00." }));
+        tabs.Items.Add(Tab("Motion",
+            Row("Message hold (s)", hold),
+            Row("Idle interval (s)", interval),
+            idle, reduced));
+
+        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(ActionButton("Import…", Import));
+        buttons.Children.Add(ActionButton("Export…", Export));
+        buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true, Width = 80, Margin = new Thickness(4) });
+        var save = ActionButton("Save", SaveAndClose);
+        save.IsDefault = true;
         buttons.Children.Add(save);
-        form.Children.Add(buttons);
-        Content = form;
+
+        var root = new DockPanel { Margin = new Thickness(16) };
+        var displays = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        DockPanel.SetDock(reset, Dock.Right);
+        displays.Children.Add(reset);
+        displays.Children.Add(Row("Layout for", monitor));
+        DockPanel.SetDock(displays, Dock.Top);
+        root.Children.Add(displays);
+        preview.Margin = new Thickness(0, 0, 0, 12);
+        DockPanel.SetDock(preview, Dock.Top);
+        root.Children.Add(preview);
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        root.Children.Add(buttons);
+        DockPanel.SetDock(status, Dock.Bottom);
+        root.Children.Add(status);
+        root.Children.Add(tabs);
+        Content = root;
+
+        foreach (var field in new[] { messages, zones, foreground, background })
+            field.TextChanged += (_, _) => Edit();
+        foreach (var field in new[] { mode, theme, dateStyle })
+            field.SelectionChanged += (_, _) => Edit();
+        foreach (var field in new[] { hold, interval, rows })
+            field.ValueChanged += (_, _) => Edit();
+        foreach (var field in new[] { idle, reduced, use24Hour, seconds, padding })
+            field.Click += (_, _) => Edit();
+
+        refresh.Tick += (_, _) => RenderDraft();
+        Closed += (_, _) =>
+        {
+            refresh.Stop();
+            (preview.Child as SplitFlapBoard)?.Stop();
+        };
+        ApplyDraft(drafts.Default);
+    }
+
+    private string Device => devices[selected];
+
+    private void Edit()
+    {
+        if (loading) return;
+        changed = true;
+        reset.IsEnabled = selected != 0;
+        refresh.Stop();
+        refresh.Start();
+    }
+
+    private void SelectDisplay()
+    {
+        if (loading || monitor.SelectedIndex < 0) return;
+        if (!RememberDraft())
+        {
+            loading = true;
+            monitor.SelectedIndex = selected;
+            loading = false;
+            return;
+        }
+        selected = monitor.SelectedIndex;
+        ApplyDraft(drafts.ForDisplay(Device));
+    }
+
+    private void ApplyDraft(FlaplineSettings settings, bool imported = false)
+    {
+        loading = true;
+        mode.SelectedItem = settings.DisplayMode;
+        theme.SelectedItem = settings.Theme;
+        dateStyle.SelectedItem = settings.DateStyle;
+        messages.Text = settings.MessageText;
+        zones.Text = string.Join(Environment.NewLine, settings.Zones);
+        foreground.Text = settings.Foreground;
+        background.Text = settings.Background;
+        hold.Value = settings.MessageHoldSeconds;
+        interval.Value = settings.InterWaveDelaySeconds;
+        rows.Value = settings.TargetRows;
+        idle.IsChecked = settings.IdleShuffleEnabled;
+        reduced.IsChecked = settings.ReducedMotion;
+        use24Hour.IsChecked = settings.Use24Hour;
+        seconds.IsChecked = settings.ShowSeconds;
+        padding.IsChecked = settings.LeadingZero;
+        loading = false;
+        changed = imported;
+        reset.IsEnabled = selected != 0 && (imported || drafts.Overrides.ContainsKey(Device));
+        RenderDraft();
+    }
+
+    private bool ReadDraft(out FlaplineSettings draft)
+    {
+        draft = new FlaplineSettings
+        {
+            DisplayMode = (FlaplineDisplayMode)mode.SelectedItem,
+            Theme = (FlaplineTheme)theme.SelectedItem,
+            DateStyle = (DateDisplay)dateStyle.SelectedItem,
+            MessageText = messages.Text,
+            Zones = zones.Text.Split(['\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries),
+            Foreground = foreground.Text.Trim(),
+            Background = background.Text.Trim(),
+            MessageHoldSeconds = Math.Round(hold.Value),
+            InterWaveDelaySeconds = Math.Round(interval.Value),
+            TargetRows = (int)Math.Round(rows.Value),
+            IdleShuffleEnabled = idle.IsChecked == true,
+            ReducedMotion = reduced.IsChecked == true,
+            Use24Hour = use24Hour.IsChecked == true,
+            ShowSeconds = seconds.IsChecked == true,
+            LeadingZero = padding.IsChecked == true
+        };
+        status.Text = "";
+        if (draft.Theme == FlaplineTheme.Custom &&
+            (!FlaplineSettings.IsColor(draft.Foreground) || !FlaplineSettings.IsColor(draft.Background)))
+            status.Text = "Enter two custom colors in #RRGGBB format.";
+        else if (draft.DisplayMode == FlaplineDisplayMode.World && !BoardClock.ValidZones(draft.Zones))
+            status.Text = "Enter 1 to 8 valid IANA time zones in Clock and date.";
+        else if (Encoding.UTF8.GetByteCount(draft.MessageText) > PortableLayout.MaxMessageBytes)
+            status.Text = "Shorten messages to 64 KiB or less.";
+        if (status.Text != "") return false;
+        draft.Normalize();
+        return true;
+    }
+
+    private void RenderDraft()
+    {
+        refresh.Stop();
+        if (!ReadDraft(out var draft)) return;
+        (preview.Child as SplitFlapBoard)?.Stop();
+        var board = new SplitFlapBoard(draft);
+        preview.Child = board;
+        board.Start();
+        status.Text = selected != 0 && !reset.IsEnabled
+            ? "Using the default layout. Editing creates a separate layout for this display."
+            : "Preview only. Save applies changes to all edited layouts.";
+    }
+
+    private bool RememberDraft()
+    {
+        if (!changed) return true;
+        if (!ReadDraft(out var draft)) return false;
+        if (selected == 0) drafts.Default = draft;
+        else drafts.Overrides[Device] = draft;
+        return true;
     }
 
     private void SaveAndClose()
     {
-        settings.DisplayMode = mode.SelectedItem is FlaplineDisplayMode selectedMode
-            ? selectedMode
-            : FlaplineDisplayMode.Messages;
-        settings.MessageText = messages.Text;
-        settings.MessageHoldSeconds = Math.Round(hold.Value);
-        settings.InterWaveDelaySeconds = Math.Round(interWaveDelay.Value);
-        settings.IdleShuffleEnabled = idle.IsChecked == true;
-        settings.TargetRows = (int)Math.Round(rows.Value);
-        settings.Theme = theme.SelectedItem is FlaplineTheme selectedTheme
-            ? selectedTheme
-            : FlaplineTheme.Classic;
-        SettingsStore.Save(settings);
-        Close();
-    }
-
-    private static FrameworkElement Row(string label, FrameworkElement control)
-    {
-        control.Width = 320;
-        control.Margin = new Thickness(12, 6, 0, 6);
-        var panel = new StackPanel { Orientation = Orientation.Horizontal };
-        panel.Children.Add(new TextBlock
+        if (!RememberDraft()) return;
+        TryFileAction(() =>
         {
-            Text = label,
-            Width = 120,
-            VerticalAlignment = VerticalAlignment.Center
+            SettingsStore.Save(drafts);
+            Close();
         });
-        panel.Children.Add(control);
-        return panel;
     }
 
-    private static FrameworkElement Block(string label, FrameworkElement control)
+    private void Import()
     {
-        var panel = new StackPanel { Margin = new Thickness(0, 6, 0, 6) };
-        panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 0, 0, 6) });
-        control.Width = 452;
-        panel.Children.Add(control);
-        return panel;
+        var dialog = new OpenFileDialog { Filter = "Flapline layouts (*.json)|*.json" };
+        if (dialog.ShowDialog(this) == true)
+            TryFileAction(() => ApplyDraft(PortableLayout.Read(dialog.FileName), imported: true));
     }
+
+    private void Export()
+    {
+        if (!ReadDraft(out var draft)) return;
+        var dialog = new SaveFileDialog
+        {
+            Filter = "Flapline layouts (*.json)|*.json",
+            FileName = "Flapline.json",
+            Title = "Export layout including manual messages"
+        };
+        if (dialog.ShowDialog(this) == true)
+            TryFileAction(() => File.WriteAllBytes(dialog.FileName, PortableLayout.Export(draft)));
+    }
+
+    private void TryFileAction(Action action)
+    {
+        try { action(); }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, ex is JsonException ? "Choose a valid Flapline layout JSON file." : ex.Message,
+                "Flapline", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private static Button ActionButton(string label, Action action)
+    {
+        var button = new Button { Content = label, Margin = new Thickness(4), Width = 80 };
+        button.Click += (_, _) => action();
+        return button;
+    }
+
+    private static TabItem Tab(string label, params FrameworkElement[] fields)
+    {
+        var form = new StackPanel { Margin = new Thickness(12) };
+        foreach (var field in fields)
+        {
+            field.Margin = new Thickness(0, 5, 0, 5);
+            form.Children.Add(field);
+        }
+        return new TabItem
+        {
+            Header = label,
+            Content = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }
+        };
+    }
+
+    private static FrameworkElement Row(string label, Control control)
+    {
+        var row = new DockPanel();
+        row.Children.Add(new Label { Content = label, Width = 136, Target = control });
+        if (control is Slider slider)
+        {
+            var value = new TextBlock { Width = 32, VerticalAlignment = VerticalAlignment.Center };
+            value.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Value") { Source = slider, StringFormat = "0" });
+            DockPanel.SetDock(value, Dock.Right);
+            row.Children.Add(value);
+        }
+        row.Children.Add(control);
+        return row;
+    }
+
+    private static TextBox Lines(double height) => new()
+    {
+        AcceptsReturn = true,
+        Height = height,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        TextWrapping = TextWrapping.Wrap
+    };
 
     private static Slider Slider(double minimum, double maximum) => new()
     {
