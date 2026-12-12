@@ -20,15 +20,24 @@ small affection for mechanical things that do one job beautifully.
 - **Unicode support**: accents, symbols, and emoji can ride along with the classic flap alphabet.
 - **Themes**: classic amber, terminal green, monochrome, and room for more.
 - **Idle-friendly animation**: Core Animation drives the flip work, and the display clock stops when the saver is not visible.
-- **Private by default**: configuration stays on your Mac. No account, no network service, no telemetry.
+- **Offline by default**. Settings and manual messages stay on your computer.
+  On macOS, Quote Feed contacts ZenQuotes, and Custom URL contacts the server
+  you choose. These optional requests reveal your IP address to the provider.
+  The Mac caches feed messages and the source URL locally. Avoid private or
+  credential-bearing URLs.
 
-## Download
+## Install from source
 
-Public releases will live on GitHub Releases and at **https://flapline.app**.
+For Windows x64 or Arm64, follow the [Windows guide](Windows/README.md).
 
-Until the first signed release is published, build from source:
+### macOS
+
+Install Xcode, then run these commands in Terminal on macOS 12 or later.
+If you already have a checkout, run only the final command in the repository root.
 
 ```bash
+git clone https://github.com/OMT-Global/Flapline.git
+cd Flapline
 make install
 ```
 
@@ -38,7 +47,7 @@ That builds a Release copy and installs it into:
 ~/Library/Screen Savers/Flapline.saver
 ```
 
-## Configure
+## Configure on macOS
 
 Open **System Settings -> Screen Saver**, choose **Flapline**, then open
 **Options**.
@@ -85,7 +94,7 @@ Xcode:
 ### Windows
 
 The Windows port builds a native, self-contained `.scr` for x64 or Arm64 with
-the .NET 8 SDK:
+the [.NET SDK specified in the Windows guide](Windows/README.md#build).
 
 ```powershell
 .\Windows\build.ps1 -Runtime win-x64
@@ -108,7 +117,12 @@ It is configured for the single canonical domain:
 flapline.app
 ```
 
-No `www` site is planned.
+No `www` site is planned. For local development, run
+`python3 -m http.server 8080 --bind 127.0.0.1 --directory website` and visit
+[the preview](http://127.0.0.1:8080). Try the message editor with the keyboard,
+including Tab, arrow keys, and Enter. The demo runs entirely in the browser.
+Run `node --test scripts/ci/site.test.cjs` to check its behavior. See the
+[Pages recovery guide](docs/release/public-launch.md#website) for deployment checks.
 
 ## Release Notes For Humans
 

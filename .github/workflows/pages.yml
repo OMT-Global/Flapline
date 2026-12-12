@@ -6,6 +6,12 @@ on:
     paths:
       - 'website/**'
       - '.github/workflows/pages.yml'
+      - 'scripts/ci/site*'
+  pull_request:
+    paths:
+      - 'website/**'
+      - '.github/workflows/pages.yml'
+      - 'scripts/ci/site*'
   workflow_dispatch:
 
 concurrency:
@@ -14,15 +20,30 @@ concurrency:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 defaults:
   run:
     shell: bash
 
 jobs:
+  check:
+    name: Test website
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: node --test scripts/ci/site.test.cjs
+
   publish:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    timeout-minutes: 15
     name: Publish flapline.app
     runs-on: ubuntu-latest
     environment:
@@ -30,6 +51,12 @@ jobs:
       url: https://flapline.app
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify Pages source and custom domain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/site-preflight.cjs
 
       - name: Configure Pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5

@@ -8,7 +8,7 @@ This is the public-facing launch checklist for Flapline.
 - Canonical domain: **flapline.app**
 - macOS bundle identifier: **app.flapline.screensaver**
 - Public tagline: **A split-flap screensaver with somewhere to be.**
-- Short description: **A quiet split-flap screensaver for macOS with custom messages, clocks, dates, Unicode, and themes.**
+- Short description: **A quiet split-flap screensaver for macOS and Windows with custom messages, clocks, dates, Unicode, and themes.**
 
 Use only `flapline.app` for the public site. Do not launch a parallel `www`
 site.
@@ -39,19 +39,35 @@ account has a safe payment method.
 
 ## Website
 
-The static site lives in:
+The Publish Website workflow deploys `website/` from the default branch.
+Pull requests run offline checks only. A maintainer can use these steps to
+recover a failed Configure Pages job. Both preflight commands are read-only.
+Changing settings, DNS records and deployment state requires separate approval.
 
-```text
-website/
-```
+1. Confirm the registrar account controls `flapline.app` and verify ownership
+   in the GitHub organization’s Pages settings using the requested TXT record.
+   Keep that record in place. See [GitHub’s domain verification guide](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages).
+2. Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**.
+   Set the custom domain to `flapline.app` before changing DNS. The file
+   `website/CNAME` records the intended host. The repository setting controls
+   Actions deployments. Preserve the `github-pages` environment and its deployment restrictions.
+3. With Node 20+ and GitHub CLI authenticated for Pages read access, run
+   `node scripts/ci/site-preflight.cjs` from the repository root. A missing site
+   or insufficient Pages access blocks publication. Fix the setting or access
+   and rerun the check.
+4. Point the apex at the A records above. If publishing IPv6 records, use the
+   matching AAAA set. Verify public answers with `dig +short A flapline.app`
+   and `dig +short AAAA flapline.app`. Resolve conflicting records before continuing.
+   See [GitHub’s custom domain guide](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site).
+5. Once approved, run **Publish Website** on `main`. After DNS propagation and
+   certificate issuance, turn on **Enforce HTTPS**. Run
+   `node scripts/ci/site-preflight.cjs --live` to verify the Pages settings,
+   DNS answers, TLS and the public Flapline page. Confirm both installation
+   links and the keyboard preview at [flapline.app](https://flapline.app).
+   Save the successful run URL and verification result before closing the issue.
 
-The GitHub Pages workflow publishes that folder to:
-
-```text
-https://flapline.app
-```
-
-The `website/CNAME` file is the source of truth for the custom domain.
+Do not switch source-build links to downloads until the matching signed
+artifacts are published and independently verified for that platform.
 
 ## Apple Signing Answer
 
