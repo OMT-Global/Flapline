@@ -27,6 +27,11 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate, NSTex
 
     private let modePopup = NSPopUpButton()
     private let messageSourcePopup = NSPopUpButton()
+    private let fileLabel = NSTextField(labelWithString: "No file selected")
+    private let coordinates = NSTextField()
+    private let sounds = NSButton(checkboxWithTitle: "Play a click when a wave begins", target: nil, action: nil)
+    private let volume = NSSlider(value: 0.25, minValue: 0, maxValue: 1, target: nil, action: nil)
+    private let volumeLabel = NSTextField(labelWithString: "")
     private let messageTextView = NSTextView()
     private let customURLField = NSTextField()
     private let feedStatus = NSTextField(labelWithString: "")
@@ -108,7 +113,7 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate, NSTex
         scrollView.heightAnchor.constraint(equalToConstant: 130).isActive = true
         scrollView.widthAnchor.constraint(equalToConstant: 500).isActive = true
 
-        [refreshSlider, holdSlider, waveSlider, idleDensitySlider, rowsSlider].forEach {
+        [refreshSlider, holdSlider, waveSlider, idleDensitySlider, rowsSlider, volume].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             $0.target = self
             $0.action = #selector(sliderChanged(_:))
@@ -143,19 +148,36 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate, NSTex
         messageTextView.delegate = self
         messageTextView.isRichText = false
         customURLField.delegate = self
+        coordinates.delegate = self
+        coordinates.placeholderString = "Latitude, longitude"
+        coordinates.widthAnchor.constraint(equalToConstant: 360).isActive = true
+        fileLabel.lineBreakMode = .byTruncatingMiddle
+        fileLabel.widthAnchor.constraint(equalToConstant: 240).isActive = true
         for control in [modePopup, messageSourcePopup, orderPopup, randomAlphabetPopup, themePopup,
                         idleShuffleButton, use24Hour, showSeconds, leadingZero, reduceMotion, dateStyle,
-                        foreground, background] as [NSControl] {
+                        foreground, background, sounds] as [NSControl] {
             control.target = self
             control.action = #selector(refreshPreview)
         }
 
         tab("Messages", controls: [
+            labeledBlock(label: "Manual messages and fallback (one per line)", control: scrollView),
+            row(label: "Message order", control: orderPopup),
+            NSTextField(labelWithString: "Optional prefix for weekdays and local time (Monday = 1)."),
+            NSTextField(labelWithString: "[12345 09:00-17:00] Good morning"),
+            NSTextField(labelWithString: "Choose a file, online feed or weather in Sources.")
+        ])
+        tab("Sources", controls: [
             row(label: "Message source", control: messageSourcePopup),
-            labeledBlock(label: "Messages", control: scrollView),
+            row(label: "Local file", control: NSStackView(views: [
+                NSButton(title: "Choose…", target: self, action: #selector(chooseFile)), fileLabel
+            ])),
+            row(label: "Weather", control: coordinates),
+            NSTextField(labelWithString: "Weather sends coordinates (2 decimal places) and IP to Open-Meteo."),
+            NSTextField(labelWithString: "Non-commercial use only. Full screen only. At least 30 min between requests."),
             row(label: "Custom URL", control: customURLField),
             sliderRow(label: "Refresh", slider: refreshSlider, valueLabel: refreshValueLabel),
-            row(label: "Message order", control: orderPopup), feedStatus
+            feedStatus
         ])
         tab("Clock & Date", controls: [
             row(label: "Time", control: NSStackView(views: [use24Hour, showSeconds, leadingZero])),
@@ -179,7 +201,9 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate, NSTex
             sliderRow(label: "Message hold", slider: holdSlider, valueLabel: holdValueLabel),
             sliderRow(label: "Idle interval", slider: waveSlider, valueLabel: waveValueLabel),
             idleShuffleButton,
-            sliderRow(label: "Idle density", slider: idleDensitySlider, valueLabel: idleDensityValueLabel)
+            sliderRow(label: "Idle density", slider: idleDensitySlider, valueLabel: idleDensityValueLabel),
+            sounds,
+            sliderRow(label: "Click volume", slider: volume, valueLabel: volumeLabel)
         ])
         tabs.widthAnchor.constraint(equalToConstant: 560).isActive = true
         tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: 340).isActive = true
@@ -234,7 +258,26 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate, NSTex
         tabs.addTabViewItem(item)
     }
 
+    @objc private func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText, .json]
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self, result == .OK, let url = panel.url else { return }
+            var source = self.configuration.sources ?? BoardSources()
+            source.filePath = url.path
+            self.configuration.sources = source
+            self.fileLabel.stringValue = url.lastPathComponent
+            self.messageSourcePopup.selectItem(withTitle: SplitFlapMessageSource.localFile.title)
+            self.refreshPreview()
+        }
+    }
+
     private func loadConfiguration() {
+        let source = configuration.sources ?? BoardSources()
+        fileLabel.stringValue = source.filePath.isEmpty ? "No file selected" : URL(fileURLWithPath: source.filePath).lastPathComponent
+        coordinates.stringValue = source.coordinates
+        sounds.state = source.clickEnabled ? .on : .off
+        volume.doubleValue = source.volume
         useDefault.isHidden = selectedID == nil
         use24Hour.state = configuration.layout.use24Hour ? .on : .off
         showSeconds.state = configuration.layout.showSeconds ? .on : .off
@@ -294,6 +337,8 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate, NSTex
     }
 
     private func updateValueLabels() {
+        volumeLabel.stringValue = "\(Int((volume.doubleValue * 100).rounded()))%"
+        volume.isEnabled = sounds.state == .on
         refreshValueLabel.stringValue = "\(Int(refreshSlider.doubleValue.rounded())) min"
         holdValueLabel.stringValue = "\(Int(holdSlider.doubleValue.rounded())) sec"
         waveValueLabel.stringValue = "\(Int(waveSlider.doubleValue.rounded())) sec"
@@ -303,6 +348,11 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate, NSTex
 
     private func readConfiguration() -> SplitFlapConfiguration {
         var configuration = configuration
+        var source = configuration.sources ?? BoardSources()
+        source.coordinates = coordinates.stringValue
+        source.clickEnabled = sounds.state == .on
+        source.volume = volume.doubleValue
+        configuration.sources = source
         configuration.layout.use24Hour = use24Hour.state == .on
         configuration.layout.showSeconds = showSeconds.state == .on
         configuration.layout.leadingZero = leadingZero.state == .on
@@ -368,6 +418,16 @@ final class SplitFlapConfigureSheetController: NSObject, NSWindowDelegate, NSTex
 
     private func validDraft() -> SplitFlapConfiguration? {
         let draft = readConfiguration()
+        if draft.displayMode == .messages && draft.messageSource == .weather,
+           WeatherBoard.url(for: draft.sources?.coordinates ?? "") == nil {
+            problem.stringValue = "In Sources, enter a latitude and longitude separated by a comma."
+            return nil
+        }
+        if draft.displayMode == .messages && draft.messageSource == .localFile,
+           draft.sources?.filePath.isEmpty != false {
+            problem.stringValue = "Select a local text or JSON file in Sources."
+            return nil
+        }
         if draft.displayMode == .world && !BoardLayout.validZones(draft.layout.zones) {
             problem.stringValue = "Choose one to eight valid time zones in Clock & Date."
             return nil

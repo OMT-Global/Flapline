@@ -35,13 +35,15 @@ enum SplitFlapMessageOrder: String, CaseIterable, Codable {
 enum SplitFlapMessageSource: String, CaseIterable, Codable {
     case manual
     case quoteFeed
-    case customURL
+    case customURL, localFile, weather
 
     var title: String {
         switch self {
         case .manual: return "Manual"
         case .quoteFeed: return "Quote Feed"
         case .customURL: return "Custom URL"
+        case .localFile: return "Local File"
+        case .weather: return "Weather"
         }
     }
 }
@@ -183,6 +185,13 @@ struct SplitFlapConfiguration: Codable {
     var theme: SplitFlapTheme = .classic
 
     var layout = BoardLayout()
+    var sources: BoardSources? {
+        didSet {
+            if oldValue?.filePath != sources?.filePath || oldValue?.coordinates != sources?.coordinates {
+                fetchedMessageText = ""
+            }
+        }
+    }
 
     var palette: SplitFlapPalette {
         guard theme == .custom, let fg = BoardLayout.color(layout.foreground),
@@ -195,18 +204,21 @@ struct SplitFlapConfiguration: Codable {
         )
     }
 
-    var messages: [String] {
+    var messages: [String] { messages(at: Date()) }
+
+    func messages(at date: Date) -> [String] {
         let sourceText: String
         switch messageSource {
         case .manual:
             sourceText = messageText
-        case .quoteFeed, .customURL:
+        case .quoteFeed, .customURL, .localFile, .weather:
             sourceText = fetchedMessageText.isEmpty ? messageText : fetchedMessageText
         }
 
         let lines = sourceText
             .split(whereSeparator: \.isNewline)
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .compactMap { MessageWindow.visible($0, at: date) }
             .filter { !$0.isEmpty }
         return lines.isEmpty ? ["Flapline"] : lines
     }
@@ -312,7 +324,9 @@ enum SplitFlapConfigurationStore {
             targetRows: min(max(defaults.integer(forKey: Key.targetRows), 4), 24),
             theme: SplitFlapTheme(rawValue: defaults.string(forKey: Key.theme) ?? "") ?? fallback.theme,
             layout: defaults.data(forKey: "boardLayout")
-                .flatMap { try? JSONDecoder().decode(BoardLayout.self, from: $0) } ?? BoardLayout()
+                .flatMap { try? JSONDecoder().decode(BoardLayout.self, from: $0) } ?? BoardLayout(),
+            sources: defaults.data(forKey: "boardSources")
+                .flatMap { try? JSONDecoder().decode(BoardSources.self, from: $0) }
         )
     }
 
@@ -330,19 +344,52 @@ enum SplitFlapConfigurationStore {
         defaults.set(configuration.idleShuffleEnabled, forKey: Key.idleShuffleEnabled)
         defaults.set(configuration.idleDensity, forKey: Key.idleDensity)
         defaults.set(configuration.targetRows, forKey: Key.targetRows)
+        defaults.set(configuration.sources.flatMap { try? JSONEncoder().encode($0) }, forKey: "boardSources")
         defaults.set(try? JSONEncoder().encode(configuration.layout), forKey: "boardLayout")
         defaults.set(configuration.theme.rawValue, forKey: Key.theme)
         defaults.synchronize()
     }
 
+    static func reserveWeatherRefresh(_ url: URL, at now: Date = Date(), store: UserDefaults? = nil) -> Bool {
+        let prefs = store ?? defaults
+        let key = "recentForecasts"
+        var attempts = (prefs.dictionary(forKey: key) as? [String: Date] ?? [:]).filter {
+            let elapsed = now.timeIntervalSince($0.value)
+            return elapsed >= 0 && elapsed < WeatherBoard.refreshInterval
+        }
+        guard attempts[url.absoluteString] == nil else { return false }
+        attempts[url.absoluteString] = now
+        prefs.set(attempts, forKey: key)
+        prefs.synchronize()
+        return true
+    }
+
+    private static var recentReports: [String: [String: Any]] {
+        let reports = defaults.dictionary(forKey: "weatherReports") as? [String: [String: Any]] ?? [:]
+        return reports.filter {
+            guard let date = $0.value["received"] as? Date else { return false }
+            return (0..<7200).contains(Date().timeIntervalSince(date))
+        }
+    }
+
     static func cachedFeedMessages(for url: URL) -> String {
         let defaults = defaults
+        if url.host == "api.open-meteo.com" {
+            return recentReports[url.absoluteString]?["report"] as? String ?? ""
+        }
         guard defaults.string(forKey: cachedFeedURLKey) == url.absoluteString else { return "" }
         return defaults.string(forKey: cachedFeedMessagesKey) ?? ""
     }
 
     static func saveCachedFeedMessages(_ messages: [String], for url: URL) {
         let defaults = defaults
+        if url.host == "api.open-meteo.com" {
+            var reports = recentReports
+            reports[url.absoluteString] = ["report": messages.joined(separator: " "), "received": Date()]
+            defaults.set(reports, forKey: "weatherReports")
+            defaults.synchronize()
+            return
+        }
         defaults.set(url.absoluteString, forKey: cachedFeedURLKey)
         defaults.set(messages.joined(separator: "\n"), forKey: cachedFeedMessagesKey)
         defaults.synchronize()
@@ -392,15 +439,18 @@ final class SplitFlapMessageFeedLoader {
 
     private var task: Task<Void, Never>?
     private let session: URLSession
+    private let reserveForecast: (URL) -> Bool
     private let readCache: (URL) -> String
     private let writeCache: ([String], URL) -> Void
 
     init(
         session: URLSession = URLSession(configuration: .ephemeral),
+        reserveForecast: @escaping (URL) -> Bool = { SplitFlapConfigurationStore.reserveWeatherRefresh($0) },
         readCache: @escaping (URL) -> String = SplitFlapConfigurationStore.cachedFeedMessages,
         writeCache: @escaping ([String], URL) -> Void = SplitFlapConfigurationStore.saveCachedFeedMessages
     ) {
         self.session = session
+        self.reserveForecast = reserveForecast
         self.readCache = readCache
         self.writeCache = writeCache
     }
@@ -421,17 +471,55 @@ final class SplitFlapMessageFeedLoader {
         completion: @escaping ([String]) -> Void
     ) -> Task<Void, Never>? {
         cancel()
+        if configuration.messageSource == .localFile {
+            let path = configuration.sources?.filePath ?? ""
+            task = Task { @MainActor in
+                let result = await Task.detached(priority: .utility) { try? LocalMessages.read(path) }.value
+                guard !Task.isCancelled else { return }
+                status(result == nil ? "Check file access, UTF-8 and 256 KiB limit. Using manual messages." : "File loaded.")
+                completion(result ?? [])
+            }
+            return task
+        }
         guard let url = Self.feedURL(for: configuration) else {
-            status(FeedError.invalidURL.advice)
+            if configuration.messageSource == .weather {
+                completion([])
+                status("Check latitude and longitude. Using manual messages.")
+            } else {
+                status(FeedError.invalidURL.advice)
+            }
             return nil
         }
         let cached = readCache(url)
         let hasCache = !cached.isEmpty && cached.utf8.count <= Self.byteLimit
-        if hasCache { completion(Self.lines(in: cached)) }
+        let weather = configuration.messageSource == .weather
+        if weather {
+            completion(hasCache ? Self.cachedReport(cached) : [])
+            if !reserveForecast(url) {
+                status(hasCache ? "Using cached weather." : "Waiting for weather. Using manual messages.")
+                // Another display may be refreshing this location. Pick up its
+                // result without a second request, even in another saver host.
+                task = Task { @MainActor [readCache] in
+                    for seconds in [1, 3, 8] {
+                        try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
+                        guard !Task.isCancelled else { return }
+                        let updated = readCache(url)
+                        if updated != cached, !updated.isEmpty, updated.utf8.count <= Self.byteLimit {
+                            status("Using cached weather.")
+                            completion(Self.cachedReport(updated))
+                            return
+                        }
+                    }
+                }
+                return task
+            }
+        } else if hasCache {
+            completion(Self.lines(in: cached))
+        }
         status("Refreshing feed…")
         task = Task { @MainActor [session, writeCache] in
             do {
-                let messages = try await Self.fetch(url, session: session)
+                let messages = try await Self.fetch(url, session: session, weather: weather)
                 try Task.checkCancellation()
                 writeCache(messages, url)
                 status("Feed refreshed.")
@@ -439,14 +527,18 @@ final class SplitFlapMessageFeedLoader {
             } catch {
                 guard !Task.isCancelled else { return }
                 let problem = (error as? FeedError) ?? .unavailable
-                let fallback = hasCache || !configuration.fetchedMessageText.isEmpty ? "cached" : "manual"
+                let fallback = hasCache || (!weather && !configuration.fetchedMessageText.isEmpty) ? "cached" : "manual"
                 status("\(problem.advice) Using \(fallback) messages.")
             }
         }
         return task
     }
 
-    static func fetch(_ url: URL, session: URLSession) async throws -> [String] {
+    private static func cachedReport(_ text: String) -> [String] {
+        ["CACHED " + text.replacingOccurrences(of: "TODAY LOW", with: "LOW")]
+    }
+
+    static func fetch(_ url: URL, session: URLSession, weather: Bool = false) async throws -> [String] {
         try Task.checkCancellation()
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         let (bytes, response) = try await session.bytes(for: request)
@@ -461,14 +553,20 @@ final class SplitFlapMessageFeedLoader {
             guard body.count < byteLimit else { throw FeedError.oversized }
             body.append(byte)
         }
+        if weather {
+            guard let forecast = WeatherBoard.message(from: body) else { throw FeedError.malformed }
+            return [forecast]
+        }
         guard let messages = messages(from: body), !messages.isEmpty else { throw FeedError.malformed }
         return messages
     }
 
     static func feedURL(for configuration: SplitFlapConfiguration) -> URL? {
         switch configuration.messageSource {
-        case .manual:
+        case .manual, .localFile:
             return nil
+        case .weather:
+            return WeatherBoard.url(for: configuration.sources?.coordinates ?? "")
         case .quoteFeed:
             return URL(string: "https://zenquotes.io/api/quotes")
         case .customURL:
@@ -562,6 +660,7 @@ final class SplitFlapContentProvider {
     private var configuration: SplitFlapConfiguration
     private var messageIndex = 0
     private var messagePageIndex = 0
+    private var visibleMessages: [String] = []
 
     private let now: () -> Date
 
@@ -613,7 +712,12 @@ final class SplitFlapContentProvider {
     }
 
     private func messagePage(advance: Bool, rows: Int, cols: Int) -> [[SplitFlapCharacter]] {
-        let messages = configuration.messages
+        let messages = configuration.messages(at: now())
+        if !visibleMessages.isEmpty && visibleMessages != messages {
+            messageIndex = 0
+            messagePageIndex = 0
+        }
+        visibleMessages = messages
         let message = messages[messageIndex % messages.count]
 
         let pageRows = pagedLines(message, rows: rows, cols: cols)
@@ -636,9 +740,9 @@ final class SplitFlapContentProvider {
         messagePageIndex = 0
         switch configuration.messageOrder {
         case .sequential:
-            messageIndex = (messageIndex + 1) % configuration.messages.count
+            messageIndex = (messageIndex + 1) % visibleMessages.count
         case .random:
-            messageIndex = randomMessageIndex(messageCount: configuration.messages.count, excluding: messageIndex)
+            messageIndex = randomMessageIndex(messageCount: visibleMessages.count, excluding: messageIndex)
         }
     }
 

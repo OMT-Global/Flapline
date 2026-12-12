@@ -245,7 +245,7 @@ final class SplitFlapView: ScreenSaverView {
         if restartIfRunning || !isClockRunning {
             clock?.start(screen: window?.screen ?? NSScreen.main)
             isClockRunning = true
-            refreshMessageFeedIfNeeded()
+            if messageFeedRefreshTimer == nil { refreshMessageFeedIfNeeded() }
         }
     }
 
@@ -257,7 +257,8 @@ final class SplitFlapView: ScreenSaverView {
     }
 
     private func refreshMessageFeedIfNeeded() {
-        guard configuration.displayMode == .messages,
+        let privateSource = configuration.messageSource == .localFile || configuration.messageSource == .weather
+        guard !(isPreviewInstance && privateSource), configuration.displayMode == .messages,
               configuration.messageSource != .manual
         else {
             stopMessageFeedRefresh()
@@ -274,7 +275,8 @@ final class SplitFlapView: ScreenSaverView {
 
     private func scheduleMessageFeedRefresh() {
         messageFeedRefreshTimer?.invalidate()
-        let interval = max(60, configuration.contentRefreshSeconds)
+        let minimum = configuration.messageSource == .weather ? WeatherBoard.refreshInterval : 60
+        let interval = max(minimum, configuration.contentRefreshSeconds)
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             self?.refreshMessageFeedIfNeeded()
         }
@@ -289,7 +291,7 @@ final class SplitFlapView: ScreenSaverView {
     }
 
     private func applyFetchedMessages(_ messages: [String]) {
-        guard isClockRunning, !messages.isEmpty else { return }
+        guard isClockRunning else { return }
         let text = messages.joined(separator: "\n")
         guard configuration.fetchedMessageText != text else { return }
         configuration.fetchedMessageText = text

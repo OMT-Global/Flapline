@@ -15,6 +15,8 @@
 		EFE3F48231454D52A4EE2C48 /* CharacterSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30537C46A0D417DA9A7C58E /* CharacterSet.swift */; };
 		9B6F9B6C67454D6DA1F7A501 /* SplitFlapConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B6F9B6B67454D6DA1F7A501 /* SplitFlapConfiguration.swift */; };
 		DA8F290BC68F45E3BC745440 /* BoardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA8F290BC68F45E3BC745441 /* BoardLayout.swift */; };
+		DA8F290BC68F45E3BC745450 /* BoardSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA8F290BC68F45E3BC745451 /* BoardSources.swift */; };
+		DA8F290BC68F45E3BC745460 /* WeatherBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA8F290BC68F45E3BC745461 /* WeatherBoard.swift */; };
 		9B6F9B6E67454D6DA1F7A501 /* SplitFlapConfigureSheetController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B6F9B6D67454D6DA1F7A501 /* SplitFlapConfigureSheetController.swift */; };
 		379902B659FA4434815BF2AC /* ScreenSaver.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F729CEFDADDD4F1894EB15A3 /* ScreenSaver.framework */; };
 		E20F4AC790D1441481FB41D6 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 143537C2844D4FCFBBC9CC36 /* QuartzCore.framework */; };
@@ -33,6 +35,8 @@
 		D30537C46A0D417DA9A7C58E /* CharacterSet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CharacterSet.swift; sourceTree = "<group>"; };
 		9B6F9B6B67454D6DA1F7A501 /* SplitFlapConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitFlapConfiguration.swift; sourceTree = "<group>"; };
 		DA8F290BC68F45E3BC745441 /* BoardLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardLayout.swift; sourceTree = "<group>"; };
+		DA8F290BC68F45E3BC745451 /* BoardSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoardSources.swift; sourceTree = "<group>"; };
+		DA8F290BC68F45E3BC745461 /* WeatherBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherBoard.swift; sourceTree = "<group>"; };
 		9B6F9B6D67454D6DA1F7A501 /* SplitFlapConfigureSheetController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitFlapConfigureSheetController.swift; sourceTree = "<group>"; };
 		6DF5732666934A6D8D48E527 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F729CEFDADDD4F1894EB15A3 /* ScreenSaver.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ScreenSaver.framework; path = System/Library/Frameworks/ScreenSaver.framework; sourceTree = SDKROOT; };
@@ -77,6 +81,8 @@
 				D30537C46A0D417DA9A7C58E /* CharacterSet.swift */,
 				9B6F9B6B67454D6DA1F7A501 /* SplitFlapConfiguration.swift */,
 				DA8F290BC68F45E3BC745441 /* BoardLayout.swift */,
+				DA8F290BC68F45E3BC745451 /* BoardSources.swift */,
+				DA8F290BC68F45E3BC745461 /* WeatherBoard.swift */,
 				9B6F9B6D67454D6DA1F7A501 /* SplitFlapConfigureSheetController.swift */,
 				6DF5732666934A6D8D48E527 /* Info.plist */,
 				9CB6D3A8FAAE4E25A253ED34 /* Resources */,
@@ -187,6 +193,8 @@
 				EFE3F48231454D52A4EE2C48 /* CharacterSet.swift in Sources */,
 				9B6F9B6C67454D6DA1F7A501 /* SplitFlapConfiguration.swift in Sources */,
 				DA8F290BC68F45E3BC745440 /* BoardLayout.swift in Sources */,
+				DA8F290BC68F45E3BC745450 /* BoardSources.swift in Sources */,
+				DA8F290BC68F45E3BC745460 /* WeatherBoard.swift in Sources */,
 				9B6F9B6E67454D6DA1F7A501 /* SplitFlapConfigureSheetController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
